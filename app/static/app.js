@@ -748,7 +748,8 @@ async function renderAppleId() {
   view.innerHTML = `<div class="head"><div><h1>Apple-ID-Installation</h1>
       <div class="muted">LiveContainer + SideStore oder eigene Apps mit einer (Zweit-)Apple-ID signieren und per WLAN aufs iPhone bringen – wie iloader, nur vom Server. Kostenloses Konto: 7 Tage gültig, höchstens 3 Apps, der Server erneuert automatisch.</div></div></div>
     ${!st.available ? '<div class="panel"><span class="badge err">ipas-sideload fehlt</span> Bitte Docker-Image aktualisieren.</div>' : ""}
-    ${!st.anisette_ok ? `<div class="panel"><span class="badge err">Anisette</span> Anisette-Server unter <code>${esc(st.anisette_url)}</code> nicht erreichbar. Den Dienst <code>anisette</code> aus der docker-compose.yml starten (oder <code>ANISETTE_URL</code> setzen).</div>` : ""}
+    ${st.anisette_ok ? `<div class="muted small" style="margin:-6px 0 10px">Anisette: <code>${esc(st.anisette_url)}</code>${st.anisette_mac ? ' <span class="badge release">eigener Mac</span>' : ""}</div>` : ""}
+    ${!st.anisette_ok ? `<div class="panel"><span class="badge err">Anisette</span> Anisette-Server unter <code>${esc(st.anisette_url)}</code> nicht erreichbar. <code>ANISETTE_URL</code> auf deinen Mac-Anisette-Server (siehe <code>mac-anisette/</code>) oder einen öffentlichen Mac-Server wie <code>https://mac-ani.jkcoxson.com</code> setzen.</div>` : ""}
 
     <div class="panel stack"><h2>Apple-Accounts</h2>
       ${st.accounts.length ? `<table><tbody>${st.accounts.map((a) => `<tr data-aid="${a.id}"><td><b>${esc(a.email)}</b>${a.name ? ` · ${esc(a.name)}` : ""}

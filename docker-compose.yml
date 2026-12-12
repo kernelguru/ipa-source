@@ -21,27 +21,11 @@ services:
       # USB über Windows (Docker in Hyper-V-VM): Apple Mobile Device Service per TCP, siehe README
       USBMUXD_SOCKET_ADDRESS: ${USBMUXD_SOCKET_ADDRESS:-}
       LISTEN_PORT: ${LISTEN_PORT:-8080}  # Port im Container (bei network_mode: host = Port auf dem Host)
-      # Apple-ID-Installation: eigener Anisette-Server (Dienst unten). Leer = automatisch
-      # http://anisette:6969, bei network_mode: host http://127.0.0.1:6969
+      # Apple-ID-Installation: Anisette-Server auf macOS-Basis, z. B. der eigene aus
+      # mac-anisette/ (http://<IP des Macs>:6969) oder https://mac-ani.jkcoxson.com
       ANISETTE_URL: ${ANISETTE_URL:-}
     volumes:
       - ./data:/data
       # USB-Installation (optional): usbmuxd auf dem Host installieren
       # (apt install usbmuxd), iPhone per USB anschließen, dann diese Zeile aktivieren:
       # - /var/run/usbmuxd:/var/run/usbmuxd
-
-  # Anisette-Daten für die Apple-ID-Anmeldung (Seite „Apple-ID-Installation“).
-  # Nur lokal erreichbar; die Daten im Volume "anisette-data" gehören zur „virtuellen
-  # Mac-Identität“ des Servers – nicht löschen, sonst fragt Apple erneut nach dem
-  # Zwei-Faktor-Code. (Benanntes Volume statt Ordner: Docker vergibt die Rechte selbst.)
-  anisette:
-    image: dadoum/anisette-v3-server:latest
-    container_name: anisette
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:6969:6969"
-    volumes:
-      - anisette-data:/home/Alcoholic/.config/anisette-v3/lib/
-
-volumes:
-  anisette-data:

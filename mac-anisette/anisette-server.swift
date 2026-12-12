@@ -61,7 +61,9 @@ func anisette() throws -> Anisette {
     a.deviceID = (call(device, "uniqueDeviceIdentifier") as? String) ?? ""
     a.localUser = (call(device, "localUserUUID") as? String) ?? ""
     a.serial = (call(aos as AnyObject, "machineSerialNumber") as? String) ?? ""
-    a.description = (call(device, "serverFriendlyDescription") as? String) ?? ""
+    // outside akd the bundle id is missing: "<com.apple.AuthKit/1 ((null)/1.0)>" → like akd itself
+    a.description = ((call(device, "serverFriendlyDescription") as? String) ?? "")
+        .replacingOccurrences(of: "((null)/", with: "(com.apple.akd/")
     return a
 }
 

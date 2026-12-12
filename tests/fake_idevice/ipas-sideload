@@ -19,7 +19,8 @@ log = os.environ.get("FAKE_SIDELOAD_LOG")
 if log:
     with open(log, "a") as fh:
         fh.write(json.dumps({"cmd": cmd, **f, "password": os.environ.get("IPAS_APPLE_PASSWORD"),
-                             "tmpdir": os.environ.get("TMPDIR")}) + "\n")
+                             "tmpdir": os.environ.get("TMPDIR"),
+                             "client_info": os.environ.get("IPAS_CLIENT_INFO")}) + "\n")
 
 def need_2fa():
     state = os.path.join(f["state"], "trusted")

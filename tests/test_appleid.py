@@ -151,6 +151,37 @@ def main():
         _, st = call("GET", "/api/v1/appleid")
         check(not st["sideloads"][0]["auto_refresh"], "automatische Erneuerung abschaltbar")
 
+        print("eigener Mac-Anisette-Server")
+        import http.server, threading, plistlib
+        dev_id = "6F2A1C3E-1B2D-4E5F-8A9B-0C1D2E3F4A5B"
+
+        class Mac(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"client_info": "<iMacPro1,1> <macOS;15.6;24G84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                                   "user_agent": "akd/1.0 CFNetwork/3826 Darwin/24.6.0", "device_id": dev_id,
+                                   "server": "ipa-source-mac-anisette/1.0"}).encode()
+                self.send_response(200); self.end_headers(); self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        mac = http.server.HTTPServer(("127.0.0.1", 0), Mac)
+        threading.Thread(target=mac.serve_forever, daemon=True).start()
+        # server reads ANISETTE_URL at start → restart not possible here; use the module directly
+        sys.path.insert(0, str(ROOT))
+        os.environ["DATA_DIR"] = str(tmp / "data")
+        from app import appleid as A
+        info = A.mac_client_info(f"http://127.0.0.1:{mac.server_port}")
+        check(info and info["device_id"] == dev_id, "Mac-Server erkannt")
+        check(A.mac_client_info("http://127.0.0.1:1") is None, "kein Mac-Server → None")
+        A._seed_mac_state(99, dev_id)
+        st_file = tmp / "data" / "appleid" / "99" / "anisette-mac" / "anisette_state"
+        state = plistlib.loads(st_file.read_bytes())
+        import uuid as _u
+        check(state["keychain_identifier"] == _u.UUID(dev_id).bytes and state["adi_pb"], "Client-Zustand mit Geräte-ID des Macs vorbereitet")
+        check(str(_u.UUID(bytes=state["keychain_identifier"])).upper() == dev_id, "Rückrichtung: UUID aus keychain_identifier = Mac-ID")
+        mac.shutdown()
+
         print("Entfernen")
         s, _ = call("DELETE", f"/api/v1/appleid/{acc['id']}")
         _, st = call("GET", "/api/v1/appleid")

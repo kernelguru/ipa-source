@@ -235,10 +235,14 @@ Werkzeug: `helpers/ipas-pair` (Rust, auf Basis der MIT-lizenzierten Bibliothek
 Seite **Apple-ID-Installation**: Mit einer (Zweit-)Apple-ID signiert der Server Apps über das kostenlose
 Entwicklerkonto und installiert sie per WLAN oder USB – wie iloader, nur vom Server aus.
 
-1. Den Dienst `anisette` aus der `docker-compose.yml` mitstarten (`docker compose up -d`). Er liefert die
-   „Anisette-Daten“, die Apple für die Anmeldung verlangt, und läuft nur lokal (`127.0.0.1:6969`).
-   ipa-source findet ihn automatisch (`http://anisette:6969`, bei `network_mode: host` `http://127.0.0.1:6969`),
-   sonst `ANISETTE_URL` setzen. Das Docker-Volume `anisette-data` nicht löschen, sonst fragt Apple erneut nach 2FA.
+1. **Anisette-Server auf macOS-Basis.** Apple akzeptiert seit Oktober 2026 keine Anisette-Daten mehr, die
+   mit Android-Bibliotheken erzeugt werden (z. B. `dadoum/anisette-v3-server`, Fehler 401/-80045).
+   - **Eigener Mac oder macOS-VM:** `mac-anisette/` auf den Mac kopieren, einen Benutzer mit automatischer
+     Anmeldung einrichten, `xcode-select --install`, dann `sh mac-anisette/install.sh <IP des Docker-Hosts>`.
+     Das installiert einen kleinen Dienst (Port 6969), der die Daten direkt von macOS holt. In ipa-source
+     `ANISETTE_URL=http://<IP des Macs>:6969` setzen – ipa-source erkennt den Mac und übernimmt dessen Geräte-ID.
+   - **Ohne Mac:** einen öffentlichen Mac-Server nutzen, z. B. `ANISETTE_URL=https://mac-ani.jkcoxson.com`
+     (bekommt weder Passwort noch 2FA-Code, nur die Kennung des virtuellen Macs).
 2. Apple-ID und Passwort eintragen, den Zwei-Faktor-Code eingeben. Das Passwort wird verschlüsselt gespeichert,
    damit die Erneuerung ohne dich läuft.
 3. Für das iPhone muss eine Pairing-Datei existieren (Seite **Pairing-Dateien**, einmal per USB).
