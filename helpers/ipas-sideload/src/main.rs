@@ -1,0 +1,327 @@
+// ipas-sideload — Apple-ID sideloading helper for ipa-source.
+//
+// Thin CLI around the MIT-licensed `isideload` crate: Apple-ID login (with
+// 2FA), free developer account (certificate, device, App IDs, profiles),
+// signing and installing over USB or Wi-Fi (lockdown pairing file).
+//
+// Protocol like ipas-pair: progress as JSON lines ({"event": ...}), exactly one
+// final line ({"ok": true, ...} or {"ok": false, "error": "..."}).
+// The Apple-ID password is read from the environment (IPAS_APPLE_PASSWORD).
+// Interactive answers (2FA) are exchanged through a file (--answer-file):
+// the helper emits {"event": "2fa", ...} and waits until the file appears.
+//
+// Commands:
+//   login   --email E --anisette URL --state DIR --answer-file F
+//   install --email E --anisette URL --state DIR --answer-file F --ipa PATH
+//           (--udid U | --ip IP --pairing FILE) [--embed-pairing FILE]
+//           [--machine NAME] [--register-all]
+
+use std::{collections::HashMap, io::Write, net::IpAddr, path::PathBuf, str::FromStr, time::Duration};
+
+use idevice::{
+    pairing_file::PairingFile,
+    provider::{IdeviceProvider, TcpProvider},
+    usbmuxd::UsbmuxdAddr,
+};
+use isideload::{
+    anisette::remote_v3::RemoteV3AnisetteProvider,
+    auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
+    dev::{
+        certificates::DevelopmentCertificate, developer_session::DeveloperSession, devices::DevicesApi,
+        teams::TeamsApi,
+    },
+    sideload::{
+        SideloaderBuilder, TeamSelection,
+        builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior},
+    },
+    util::{callbacks::ExtensionsBehaviorCallbackBox, device::IdeviceInfo, fs_storage::FsStorage},
+};
+use serde_json::{Value, json};
+
+const LABEL: &str = "ipa-source";
+
+type Res<T> = Result<T, String>;
+
+fn emit(v: Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn progress(msg: &str) {
+    emit(json!({"event": "progress", "message": msg}));
+}
+
+fn err<E: std::fmt::Display>(ctx: &str) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{ctx}: {e}")
+}
+
+struct Args {
+    cmd: String,
+    flags: HashMap<String, String>,
+}
+
+impl Args {
+    fn parse() -> Res<Self> {
+        let mut it = std::env::args().skip(1);
+        let cmd = it.next().ok_or("no command given")?;
+        let rest: Vec<String> = it.collect();
+        let mut flags = HashMap::new();
+        let mut i = 0;
+        while i < rest.len() {
+            let k = rest[i]
+                .strip_prefix("--")
+                .ok_or_else(|| format!("unexpected argument {}", rest[i]))?
+                .to_string();
+            if i + 1 < rest.len() && !rest[i + 1].starts_with("--") {
+                flags.insert(k, rest[i + 1].clone());
+                i += 2;
+            } else {
+                flags.insert(k, String::new());
+                i += 1;
+            }
+        }
+        Ok(Self { cmd, flags })
+    }
+    fn get(&self, k: &str) -> Option<&str> {
+        self.flags.get(k).map(|s| s.as_str()).filter(|s| !s.is_empty())
+    }
+    fn req(&self, k: &str) -> Res<&str> {
+        self.get(k).ok_or_else(|| format!("--{k} is required"))
+    }
+}
+
+/// Waits for the answer file written by the web UI, returns its content and removes it.
+async fn wait_answer(path: &str, timeout: u64) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(s) = tokio::fs::read_to_string(path).await {
+            let s = s.trim().to_string();
+            if !s.is_empty() {
+                let _ = tokio::fs::remove_file(path).await;
+                return Some(s);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    None
+}
+
+async fn login(a: &Args) -> Res<AppleAccount> {
+    let email = a.req("email")?.to_string();
+    let password = std::env::var("IPAS_APPLE_PASSWORD").map_err(|_| "IPAS_APPLE_PASSWORD not set".to_string())?;
+    let url = a.req("anisette")?;
+    let state = PathBuf::from(a.req("state")?);
+    let answer = a.req("answer-file")?.to_string();
+
+    let anisette = RemoteV3AnisetteProvider::new(url, Box::new(FsStorage::new(state.join("anisette"))), "0".into())
+        .map_err(err("Anisette"))?
+        .set_serial_number(LABEL.to_string());
+
+    let tfa = move |p: TwoFactorCallbackParams| {
+        let answer = answer.clone();
+        async move {
+            let numbers: Vec<Value> = p
+                .numbers
+                .iter()
+                .map(|n| json!({"id": n.id, "number": n.number_with_dial_code}))
+                .collect();
+            emit(json!({
+                "event": "2fa",
+                "message": if p.sms { "Code per SMS eingeben" } else { "Code von deinen Apple-Geräten eingeben" },
+                "sms": p.sms, "unknown": p.unknown, "last_error": p.last_error,
+                "numbers": numbers, "selected": p.selected_number_id,
+            }));
+            let resp = match wait_answer(&answer, 600).await {
+                None => TwoFactorCallbackResponse::Abort,
+                Some(s) if s == "abort" => TwoFactorCallbackResponse::Abort,
+                Some(s) if s == "devices" => TwoFactorCallbackResponse::SendToDevices,
+                Some(s) if s == "resend" => TwoFactorCallbackResponse::ResendCode,
+                Some(s) if s.starts_with("sms:") => {
+                    TwoFactorCallbackResponse::SendSms(s[4..].trim().parse().unwrap_or(1))
+                }
+                Some(s) => TwoFactorCallbackResponse::SubmitCode(s.trim_start_matches("code:").trim().to_string()),
+            };
+            Ok::<TwoFactorCallbackResponse, rootcause::Report>(resp)
+        }
+    };
+
+    progress("Melde bei Apple an");
+    AppleAccount::builder(&email)
+        .anisette_provider(anisette)
+        .login(&password, tfa)
+        .await
+        .map_err(|e| format!("Anmeldung fehlgeschlagen: {e}"))
+}
+
+async fn cmd_login(a: &Args) -> Res<Value> {
+    let mut account = login(a).await?;
+    let name = account.get_name().map(|(f, l)| format!("{f} {l}")).unwrap_or_default();
+    progress("Öffne Entwicklerkonto");
+    let mut dev = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(err("Entwicklerkonto"))?;
+    let teams = dev.list_teams().await.map_err(err("Teams"))?;
+    let teams: Vec<Value> = teams
+        .iter()
+        .map(|t| json!({"id": t.team_id, "name": t.name, "type": t.r#type}))
+        .collect();
+    Ok(json!({"name": name.trim(), "teams": teams}))
+}
+
+fn read_bundle_id(app_dir: &std::path::Path) -> String {
+    plist::Value::from_file(app_dir.join("Info.plist"))
+        .ok()
+        .and_then(|v| {
+            v.as_dictionary()
+                .and_then(|d| d.get("CFBundleIdentifier"))
+                .and_then(|v| v.as_string())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default()
+}
+
+async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
+    let ipa = PathBuf::from(a.req("ipa")?);
+    let embed = match a.get("embed-pairing") {
+        Some(p) => Some(tokio::fs::read(p).await.map_err(err("Pairing-Datei"))?),
+        None => None,
+    };
+    let machine = a.get("machine").unwrap_or(LABEL).to_string();
+    let email = a.req("email")?.to_string();
+    let state = PathBuf::from(a.req("state")?);
+
+    progress("Verbinde mit dem iPhone");
+    let info = IdeviceInfo::from_device(provider).await.map_err(err("iPhone nicht erreichbar"))?;
+
+    let mut account = login(a).await?;
+    let dev = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(err("Entwicklerkonto"))?;
+
+    // Full certificate slots: only ever revoke certificates this server created itself,
+    // never the one SideStore or another computer uses.
+    let mine = machine.clone();
+    let max_certs = move |certs: Vec<DevelopmentCertificate>| {
+        let mine = mine.clone();
+        async move {
+            let own: Vec<String> = certs
+                .iter()
+                .filter(|c| c.machine_name.as_deref() == Some(mine.as_str()))
+                .filter_map(|c| c.serial_number.clone())
+                .collect();
+            if own.is_empty() {
+                let names: Vec<String> = certs
+                    .iter()
+                    .map(|c| c.machine_name.clone().unwrap_or_else(|| "?".into()))
+                    .collect();
+                return Err::<Option<Vec<String>>, rootcause::Report>(rootcause::report!(
+                    "Alle Zertifikatsplätze belegt ({}) – eines davon in den Einstellungen widerrufen",
+                    names.join(", ")
+                ));
+            }
+            emit(json!({"event": "progress", "message": "Erneuere eigenes Entwicklerzertifikat"}));
+            Ok::<Option<Vec<String>>, rootcause::Report>(Some(own))
+        }
+    };
+
+    let behavior = if a.flags.contains_key("register-all") {
+        ExtensionsBehavior::RegisterAll
+    } else {
+        ExtensionsBehavior::ReuseMain // saves App IDs (free accounts: 10 per week)
+    };
+    let mut sideloader = SideloaderBuilder::<_, ExtensionsBehaviorCallbackBox>::new(dev, email)
+        .team_selection(TeamSelection::First)
+        .max_certs_behavior(MaxCertsBehavior::Prompt(max_certs))
+        .extensions_behavior(ExtensionsBehaviorSelection::Fixed(behavior))
+        .storage(Box::new(FsStorage::new(state.join("sideload"))))
+        .machine_name(machine)
+        .build();
+
+    let team = sideloader.get_team().await.map_err(err("Team"))?;
+    progress("Registriere iPhone im Entwicklerkonto");
+    sideloader
+        .get_dev_session()
+        .ensure_device_registered(&team, &info.name, &info.udid, None)
+        .await
+        .map_err(err("Gerät registrieren"))?;
+
+    progress("Signiere App");
+    let sign_cb = |p: f32| async move {
+        emit(json!({"event": "progress", "phase": "sign", "progress": (p * 100.0).round() as u32,
+                    "message": "Signiere App"}));
+    };
+    let (signed, special) = sideloader
+        .sign_app(ipa, Some(team.clone()), true, Some(sign_cb), embed.as_deref(), Some(&info.udid))
+        .await
+        .map_err(|e| format!("Signieren fehlgeschlagen: {e}"))?;
+    let bundle_id = read_bundle_id(&signed);
+
+    progress("Übertrage aufs iPhone");
+    let last = std::sync::Mutex::new(0u64);
+    isideload::sideload::install::install_app(provider, &signed, |pct| {
+        let mut l = last.lock().unwrap();
+        if pct != *l {
+            *l = pct;
+            emit(json!({"event": "progress", "phase": "install", "progress": pct,
+                        "message": format!("Installiere ({pct} %)")}));
+        }
+    })
+    .await
+    .map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
+    let _ = std::fs::remove_dir_all(&signed);
+
+    Ok(json!({
+        "udid": info.udid, "device": info.name, "bundle_id": bundle_id,
+        "team_id": team.team_id, "team": team.name,
+        "special": special.map(|s| s.to_string()),
+    }))
+}
+
+async fn cmd_install(a: &Args) -> Res<Value> {
+    if let Some(udid) = a.get("udid") {
+        let addr = UsbmuxdAddr::from_env_var().map_err(err("USBMUXD_SOCKET_ADDRESS"))?;
+        let mut mux = addr.connect(0).await.map_err(err("usbmuxd nicht erreichbar"))?;
+        let dev = mux.get_device(udid).await.map_err(err("iPhone nicht per USB gefunden"))?;
+        let provider = dev.to_provider(addr, LABEL);
+        return do_install(a, &provider).await;
+    }
+    let ip_s = a.req("ip")?;
+    let (ip, scope) = match ip_s.split_once('%') {
+        Some((i, s)) => (i, s.parse::<u32>().ok()),
+        None => (ip_s, None),
+    };
+    let addr = IpAddr::from_str(ip).map_err(err("IP"))?;
+    let pairing_file = PairingFile::read_from_file(a.req("pairing")?).map_err(err("Pairing-Datei"))?;
+    let provider = TcpProvider { addr, scope_id: scope, pairing_file, label: LABEL.into() };
+    do_install(a, &provider).await
+}
+
+#[tokio::main]
+async fn main() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = isideload::init();
+    let args = match Args::parse() {
+        Ok(a) => a,
+        Err(e) => {
+            emit(json!({"ok": false, "error": e}));
+            std::process::exit(2);
+        }
+    };
+    let result = match args.cmd.as_str() {
+        "login" => cmd_login(&args).await,
+        "install" => cmd_install(&args).await,
+        "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
+        other => Err(format!("unknown command {other}")),
+    };
+    match result {
+        Ok(mut v) => {
+            v["ok"] = json!(true);
+            emit(v);
+        }
+        Err(e) => {
+            emit(json!({"ok": false, "error": e}));
+            std::process::exit(1);
+        }
+    }
+}

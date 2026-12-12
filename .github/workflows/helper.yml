@@ -1,4 +1,4 @@
-name: ipas-pair helper
+name: Rust helpers
 
 on:
   push:
@@ -8,18 +8,21 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [ipas-pair, ipas-sideload]
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: helpers/ipas-pair
+          workspaces: helpers/${{ matrix.crate }}
       - name: cargo build
-        working-directory: helpers/ipas-pair
-        run: cargo build --release 2>&1 | tail -n 200
+        working-directory: helpers/${{ matrix.crate }}
+        run: cargo build --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
         shell: bash -o pipefail {0}
       - name: smoke test
-        working-directory: helpers/ipas-pair
+        working-directory: helpers/${{ matrix.crate }}
         run: |
-          ./target/release/ipas-pair version
-          ./target/release/ipas-pair discover --timeout 1
-          ls -la target/release/ipas-pair
+          ./target/release/${{ matrix.crate }} version
+          ls -la target/release/${{ matrix.crate }}

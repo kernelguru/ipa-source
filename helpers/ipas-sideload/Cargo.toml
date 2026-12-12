@@ -1,0 +1,21 @@
+[package]
+name = "ipas-sideload"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Apple-ID sideloading helper for ipa-source (built on isideload)"
+
+[dependencies]
+isideload = { version = "0.6.0", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
+idevice = { version = "0.1.68", default-features = false, features = ["usbmuxd", "tcp", "ring"] }
+rootcause = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
+plist = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
