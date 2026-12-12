@@ -24,7 +24,7 @@ use idevice::{
     usbmuxd::UsbmuxdAddr,
 };
 use isideload::{
-    anisette::remote_v3::RemoteV3AnisetteProvider,
+    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
         certificates::DevelopmentCertificate, developer_session::DeveloperSession, devices::DevicesApi,
@@ -39,6 +39,15 @@ use isideload::{
 use serde_json::{Value, json};
 
 const LABEL: &str = "ipa-source";
+
+// Apple has rejected the Android identity that anisette-v3-server reports since
+// Oct 2026 (GrandSlam -80045 / 401 on finishMachineProvisioning). Present a Mac,
+// like iloader/isideload do since Dec 2026. Overridable without a new build via
+// IPAS_CLIENT_INFO / IPAS_USER_AGENT.
+const MAC_CLIENT_INFO: &str = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+const MAC_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+// state provisioned with another identity must not be reused (Apple answers -22410)
+const ANISETTE_STATE_DIR: &str = "anisette-mac";
 
 type Res<T> = Result<T, String>;
 
@@ -114,9 +123,18 @@ async fn login(a: &Args) -> Res<AppleAccount> {
     let state = PathBuf::from(a.req("state")?);
     let answer = a.req("answer-file")?.to_string();
 
-    let anisette = RemoteV3AnisetteProvider::new(url, Box::new(FsStorage::new(state.join("anisette"))), "0".into())
-        .map_err(err("Anisette"))?
-        .set_serial_number(LABEL.to_string());
+    let client_info = AnisetteClientInfo {
+        client_info: std::env::var("IPAS_CLIENT_INFO").unwrap_or_else(|_| MAC_CLIENT_INFO.into()),
+        user_agent: std::env::var("IPAS_USER_AGENT").unwrap_or_else(|_| MAC_USER_AGENT.into()),
+    };
+    let anisette = RemoteV3AnisetteProvider::new(
+        url,
+        Box::new(FsStorage::new(state.join(ANISETTE_STATE_DIR))),
+        "0".into(),
+    )
+    .map_err(err("Anisette"))?
+    .set_serial_number(LABEL.to_string())
+    .set_client_info_override(Some(client_info));
 
     let tfa = move |p: TwoFactorCallbackParams| {
         let answer = answer.clone();
