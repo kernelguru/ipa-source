@@ -238,7 +238,7 @@ Entwicklerkonto und installiert sie per WLAN oder USB – wie iloader, nur vom S
 1. Den Dienst `anisette` aus der `docker-compose.yml` mitstarten (`docker compose up -d`). Er liefert die
    „Anisette-Daten“, die Apple für die Anmeldung verlangt, und läuft nur lokal (`127.0.0.1:6969`).
    ipa-source findet ihn automatisch (`http://anisette:6969`, bei `network_mode: host` `http://127.0.0.1:6969`),
-   sonst `ANISETTE_URL` setzen. Das Volume `data/anisette-v3` nicht löschen, sonst fragt Apple erneut nach 2FA.
+   sonst `ANISETTE_URL` setzen. Das Docker-Volume `anisette-data` nicht löschen, sonst fragt Apple erneut nach 2FA.
 2. Apple-ID und Passwort eintragen, den Zwei-Faktor-Code eingeben. Das Passwort wird verschlüsselt gespeichert,
    damit die Erneuerung ohne dich läuft.
 3. Für das iPhone muss eine Pairing-Datei existieren (Seite **Pairing-Dateien**, einmal per USB).

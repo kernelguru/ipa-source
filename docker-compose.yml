@@ -31,8 +31,9 @@ services:
       # - /var/run/usbmuxd:/var/run/usbmuxd
 
   # Anisette-Daten für die Apple-ID-Anmeldung (Seite „Apple-ID-Installation“).
-  # Nur lokal erreichbar; die Daten im Volume gehören zur „virtuellen Mac-Identität“
-  # des Servers – nicht löschen, sonst fragt Apple erneut nach dem Zwei-Faktor-Code.
+  # Nur lokal erreichbar; die Daten im Volume "anisette-data" gehören zur „virtuellen
+  # Mac-Identität“ des Servers – nicht löschen, sonst fragt Apple erneut nach dem
+  # Zwei-Faktor-Code. (Benanntes Volume statt Ordner: Docker vergibt die Rechte selbst.)
   anisette:
     image: dadoum/anisette-v3-server:latest
     container_name: anisette
@@ -40,4 +41,7 @@ services:
     ports:
       - "127.0.0.1:6969:6969"
     volumes:
-      - ./data/anisette-v3:/home/Alcoholic/.config/anisette-v3/lib/
+      - anisette-data:/home/Alcoholic/.config/anisette-v3/lib/
+
+volumes:
+  anisette-data:
