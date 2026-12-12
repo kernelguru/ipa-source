@@ -63,11 +63,10 @@ ANISETTE_CANDIDATES = ("http://anisette:6969", "http://127.0.0.1:6969")
 
 
 def _reachable(url):
+    """anisette-v3: /v3/client_info answers without server-side provisioning ("/" may give 500)."""
     try:
-        with urllib.request.urlopen(url, timeout=3) as r:
-            return r.status < 500
-    except urllib.error.HTTPError as e:
-        return e.code < 500
+        with urllib.request.urlopen(url.rstrip("/") + "/v3/client_info", timeout=3) as r:
+            return r.status == 200 and b"client_info" in r.read(4096)
     except Exception:
         return False
 
