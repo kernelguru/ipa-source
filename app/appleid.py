@@ -85,6 +85,52 @@ def anisette_ok():
     return _reachable(anisette_url())
 
 
+def mac_client_info(url=None):
+    """client_info of ipa-source's own Mac anisette server (mac-anisette/), else None."""
+    url = (url or anisette_url()).rstrip("/")
+    try:
+        with urllib.request.urlopen(url + "/v3/client_info", timeout=5) as r:
+            info = json.loads(r.read(65536))
+    except Exception:
+        return None
+    if not str(info.get("server", "")).startswith("ipa-source-mac-anisette") or not info.get("device_id"):
+        return None
+    return info
+
+
+# isideload 0.6.0 stores its anisette client state under this key (FsStorage file name)
+ANISETTE_STATE_FILE = ("anisette-mac", "anisette_state")
+
+
+def _seed_mac_state(account_id, device_id):
+    """A real Mac is provisioned already: give the client this Mac's device id and mark it
+    provisioned, so it skips the (Android-only) provisioning and just fetches headers."""
+    import plistlib
+    kid = uuid.UUID(device_id).bytes
+    d = config.DATA_DIR / "appleid" / str(int(account_id)) / ANISETTE_STATE_FILE[0]
+    f = d / ANISETTE_STATE_FILE[1]
+    try:
+        cur = plistlib.loads(f.read_bytes())
+        if cur.get("keychain_identifier") == kid and cur.get("adi_pb"):
+            return
+    except Exception:
+        pass
+    d.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(plistlib.dumps({"keychain_identifier": kid, "adi_pb": b"ipa-source-mac-anisette"}, fmt=plistlib.FMT_XML))
+    os.chmod(f, 0o600)
+
+
+def _anisette_env(account):
+    info = mac_client_info()
+    if not info:
+        return {}
+    try:
+        _seed_mac_state(account["id"], info["device_id"])
+    except ValueError:
+        raise RuntimeError(f"Mac-Anisette meldet ungültige device_id: {info['device_id']}")
+    return {"IPAS_CLIENT_INFO": info.get("client_info", ""), "IPAS_USER_AGENT": info.get("user_agent", "")}
+
+
 # ------------------------------------------------------------------- jobs
 def _job(kind, **extra):
     jid = uuid.uuid4().hex[:12]
@@ -169,7 +215,8 @@ def _run(jid, account, args, timeout):
                 [*args, "--email", account["email"], "--anisette", anisette_url(),
                  "--state", state_dir(account["id"]), "--answer-file", str(ans)],
                 timeout=timeout, exe=exe,
-                env={"IPAS_APPLE_PASSWORD": _dec(account["password_enc"]).decode(), "TMPDIR": str(config.TMP_DIR)},
+                env={"IPAS_APPLE_PASSWORD": _dec(account["password_enc"]).decode(), "TMPDIR": str(config.TMP_DIR),
+                     **_anisette_env(account)},
                 on_event=(lambda m: _event(jid, m)) if jid else None,
                 on_start=(lambda p: j.__setitem__("_proc", p)) if jid else None)
     finally:
@@ -196,6 +243,7 @@ def _account(aid):
 def status():
     return {
         "available": bool(helper()), "anisette_url": anisette_url(), "anisette_ok": anisette_ok(),
+        "anisette_mac": bool(mac_client_info()),
         "accounts": [public(a) for a in db.all_("SELECT * FROM apple_accounts ORDER BY email")],
         "sideloads": [sideload_public(s) for s in db.all_(
             "SELECT s.*, a.email FROM sideloads s JOIN apple_accounts a ON a.id = s.account_id "

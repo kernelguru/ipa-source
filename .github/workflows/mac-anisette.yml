@@ -1,0 +1,27 @@
+name: mac-anisette
+
+on:
+  push:
+    paths: ["mac-anisette/**", ".github/workflows/mac-anisette.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: compile
+        run: |
+          sw_vers
+          swiftc -O mac-anisette/anisette-server.swift -o anisette-server
+      - name: self test (AOSKit on the runner)
+        continue-on-error: true
+        run: ./anisette-server --test
+      - name: HTTP
+        continue-on-error: true
+        run: |
+          ANISETTE_ALLOW=10.9.9.9 ./anisette-server & sleep 2
+          curl -s -i http://127.0.0.1:6969/v3/client_info; echo
+          curl -s -X POST -d '{"identifier":"x"}' http://127.0.0.1:6969/v3/get_headers | sed -E 's/("X-Apple-I-MD":")[^"]{8}[^"]*/\1********/'; echo
+          curl -s -o /dev/null -w "404 check: %{http_code}\n" http://127.0.0.1:6969/nope
+          kill %1
