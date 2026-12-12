@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Fake ipas-sideload for tests: same JSON-lines protocol as the Rust helper."""
+import json, os, sys, time
+
+def out(**kw):
+    print(json.dumps(kw), flush=True)
+
+args = sys.argv[1:]
+cmd = args[0]
+f = {}
+i = 1
+while i < len(args):
+    k = args[i][2:]
+    if i + 1 < len(args) and not args[i + 1].startswith("--"):
+        f[k] = args[i + 1]; i += 2
+    else:
+        f[k] = ""; i += 1
+log = os.environ.get("FAKE_SIDELOAD_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(json.dumps({"cmd": cmd, **f, "password": os.environ.get("IPAS_APPLE_PASSWORD"),
+                             "tmpdir": os.environ.get("TMPDIR")}) + "\n")
+
+def need_2fa():
+    state = os.path.join(f["state"], "trusted")
+    if os.path.exists(state):
+        return
+    out(event="2fa", message="Code von deinen Apple-Geräten eingeben", sms=False, unknown=False,
+        last_error=None, numbers=[{"id": 1, "number": "+49 ••• ••12"}], selected=None)
+    for _ in range(100):
+        if os.path.exists(f["answer-file"]):
+            a = open(f["answer-file"]).read().strip()
+            if a:
+                os.unlink(f["answer-file"])
+                if a in ("123456", "code:123456"):
+                    open(state, "w").write("1")
+                    return
+                out(ok=False, error="Anmeldung fehlgeschlagen: falscher Code"); sys.exit(1)
+        time.sleep(0.1)
+    out(ok=False, error="Anmeldung fehlgeschlagen: kein Code"); sys.exit(1)
+
+if os.environ.get("IPAS_APPLE_PASSWORD") != "geheim":
+    out(ok=False, error="Anmeldung fehlgeschlagen: falsches Passwort"); sys.exit(1)
+if cmd == "login":
+    out(event="progress", message="Melde bei Apple an")
+    need_2fa()
+    out(ok=True, name="Test User", teams=[{"id": "TEAM123", "name": "Test User", "type": "free"}])
+elif cmd == "install":
+    need_2fa()
+    assert os.path.exists(f["ipa"]), "ipa missing"
+    assert os.path.exists(f["embed-pairing"]), "pairing missing"
+    for p in (10, 50, 100):
+        out(event="progress", phase="sign", progress=p, message="Signiere App")
+    for p in (20, 60, 100):
+        out(event="progress", phase="install", progress=p, message=f"Installiere ({p} %)")
+        time.sleep(0.1)
+    out(ok=True, udid="00008110-001A2B3C4D5E801E", device="Marcs iPhone", bundle_id="com.example.sideload.TEAM123",
+        team_id="TEAM123", team="Test User", special=os.environ.get("FAKE_SPECIAL") or None)
+else:
+    out(ok=False, error="unknown"); sys.exit(1)

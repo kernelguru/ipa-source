@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import auth, certs, config, db, downloader, feed, github, pairing, providers, signing, store, sync, uploads
+from . import appleid, auth, certs, config, db, downloader, feed, github, pairing, providers, signing, store, sync, uploads
 from . import ipa as ipa_mod
 from .db import jloads
 
@@ -937,6 +937,70 @@ async def pairing_renew(request):
     return JSONResponse(await _pcall(pairing.renew_wifi, request.path_params["id"], str(b.get("ip") or "")))
 
 
+# ================================================================= Apple-ID
+@endpoint("full")
+async def appleid_status(request):
+    if request.method == "POST":
+        b = await body(request)
+        jid = await _pcall(appleid.add_account, str(b.get("email") or ""), str(b.get("password") or ""))
+        return JSONResponse({"job": jid}, status_code=202)
+    return JSONResponse(await run_in_threadpool(appleid.status))
+
+
+@endpoint("full")
+async def appleid_account(request):
+    aid = request.path_params["id"]
+    if request.method == "DELETE":
+        await run_in_threadpool(appleid.delete_account, aid)
+        db.log_event("info", "Apple-Account entfernt")
+        return JSONResponse({"ok": True})
+    return JSONResponse({"job": await _pcall(appleid.relogin, aid)}, status_code=202)
+
+
+@endpoint("full")
+async def appleid_install(request):
+    b = await body(request)
+    src = b.get("source") if isinstance(b.get("source"), dict) else {}
+    jid = await _pcall(appleid.start_install, request.path_params["id"], int(b.get("pairing_id") or 0), src,
+                       b.get("via") or "wifi", bool(b.get("auto_refresh", True)))
+    return JSONResponse({"job": jid}, status_code=202)
+
+
+@endpoint("full")
+async def appleid_job(request):
+    jid = request.path_params["jid"]
+    if request.method == "DELETE":
+        await _pcall(appleid.cancel, jid)
+        return JSONResponse({"ok": True})
+    j = appleid.job(jid)
+    if not j:
+        raise ApiError(404, "not_found", "Auftrag unbekannt (Server neu gestartet?)")
+    return JSONResponse(j)
+
+
+@endpoint("full")
+async def appleid_answer(request):
+    b = await body(request)
+    await _pcall(appleid.answer, request.path_params["jid"], str(b.get("response") or ""))
+    return JSONResponse({"ok": True})
+
+
+@endpoint("full")
+async def sideload_detail(request):
+    sid = request.path_params["id"]
+    if request.method == "DELETE":
+        await run_in_threadpool(appleid.delete_sideload, sid)
+        return JSONResponse({"ok": True})
+    b = await body(request)
+    await run_in_threadpool(appleid.set_auto_refresh, sid, bool(b.get("auto_refresh")))
+    return JSONResponse({"ok": True})
+
+
+@endpoint("full")
+async def sideload_refresh(request):
+    return JSONResponse({"job": await _pcall(appleid.refresh_now, request.path_params["id"])}, status_code=202)
+
+
 # ================================================================= downloads
 def _download_json(d, request):
     out = dict(d)
@@ -1098,6 +1162,13 @@ def routes():
         Route(p + "/jobs/{jid}", install_job, methods=["GET"]),
         Route(p + "/devices", devices, methods=["GET"]),
         Route(p + "/devices/{udid}/pair", device_pair, methods=["POST"]),
+        Route(p + "/appleid", appleid_status, methods=["GET", "POST"]),
+        Route(p + "/appleid/jobs/{jid}", appleid_job, methods=["GET", "DELETE"]),
+        Route(p + "/appleid/jobs/{jid}/answer", appleid_answer, methods=["POST"]),
+        Route(p + "/appleid/{id:int}", appleid_account, methods=["POST", "DELETE"]),
+        Route(p + "/appleid/{id:int}/install", appleid_install, methods=["POST"]),
+        Route(p + "/sideloads/{id:int}", sideload_detail, methods=["PATCH", "DELETE"]),
+        Route(p + "/sideloads/{id:int}/refresh", sideload_refresh, methods=["POST"]),
         Route(p + "/pairing", pairing_status, methods=["GET"]),
         Route(p + "/pairing/usb", pairing_usb, methods=["POST"]),
         Route(p + "/pairing/wifi", pairing_wifi, methods=["POST"]),

@@ -67,7 +67,7 @@ document.addEventListener("click", (e) => {
 // --------------------------------------------------------------- router --
 const routes = {
   apps: renderApps, app: renderApp, sources: renderSources, github: renderGithubRepos,
-  upload: renderUpload, feed: renderFeed, settings: renderSettings, log: renderLog, icon: renderIconDesigner, signing: renderSigning, pairing: renderPairing, downloads: renderDownloads,
+  upload: renderUpload, feed: renderFeed, settings: renderSettings, log: renderLog, icon: renderIconDesigner, signing: renderSigning, pairing: renderPairing, appleid: renderAppleId, downloads: renderDownloads,
 };
 let timer = null;
 async function route() {
@@ -170,7 +170,7 @@ async function renderApp(id) {
         <td class="small">${b.icon_state ? `<span class="badge ${b.icon_state.startsWith("Fehler") ? "err" : ""}" title="${esc(b.icon_state)}">${esc(b.icon_state.slice(0, 20))}</span>` : b.icon_injected ? '<span class="badge release">eingebaut</span>' : '<span class="muted">–</span>'}</td>
         <td><input type="checkbox" data-f="visible" ${b.visible ? "checked" : ""}></td>
         <td><input type="checkbox" data-f="pinned" ${b.pinned ? "checked" : ""} title="Wird von der Aufbewahrung nicht gelöscht"></td>
-        <td class="row" style="justify-content:flex-end"><button class="sm primary" data-sign>Installieren</button><a class="btn sm" href="${esc(b.download_url)}">Laden</a>
+        <td class="row" style="justify-content:flex-end"><button class="sm primary" data-sign>Installieren</button><button class="sm" data-apple title="Mit kostenloser Apple-ID signieren und per WLAN installieren">Apple-ID</button><a class="btn sm" href="${esc(b.download_url)}">Laden</a>
           <button class="sm" data-notes>Notizen</button><button class="sm danger" data-del>Löschen</button></td></tr>`).join("")}
       </tbody></table></div>
 
@@ -223,6 +223,7 @@ async function renderApp(id) {
     $$("input[data-f]", tr).forEach((cb) => cb.onchange = guard(async () => { await api("PATCH", `/builds/${bid}`, { [cb.dataset.f]: cb.checked }); toast("Gespeichert"); }));
     $("[data-del]", tr).onclick = guard(async () => { if (!confirm("Build löschen?")) return; await api("DELETE", `/builds/${bid}`); renderApp(id); });
     $("[data-sign]", tr).onclick = () => signFlow(b, a);
+    $("[data-apple]", tr).onclick = guard(() => appleBuildDialog(b, a));
     $("[data-notes]", tr).onclick = () => modal(`<h2>Release-Notizen</h2><textarea name="notes" style="min-height:180px">${esc(b.notes)}</textarea>
       <div class="row" style="margin-top:12px"><button class="primary">Speichern</button><button value="cancel">Abbrechen</button></div>`,
       async (f) => { await api("PATCH", `/builds/${bid}`, { notes: f.get("notes") }); renderApp(id); });
@@ -671,6 +672,148 @@ async function pairingPushDialog(p) {
   load();
 }
 const st_apps = (kind) => (kind === "rp" ? "StikDebug, Feather, SideStore, LiveContainer, …" : "StikDebug, SideStore, Feather, LiveContainer, …");
+
+// ------------------------------------------------------------ Apple-ID --
+async function appleJob(jid, title) {
+  const form = modal(`<h2>${esc(title)}</h2>
+    <div id="ajbar" hidden><progress max="100" value="0" style="width:100%"></progress></div>
+    <div id="aj2fa" hidden class="stack" style="margin:10px 0">
+      <div class="small" id="aj2msg"></div>
+      <div class="row"><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-stelliger Code" style="width:170px">
+        <button type="button" class="primary sm" id="ajsend">Senden</button></div>
+      <div class="row small" id="ajalt"></div></div>
+    <div id="ajlog" class="small mono" style="white-space:pre-wrap;min-height:60px;max-height:40vh;overflow:auto"></div>
+    <div class="row" style="margin-top:16px"><button value="cancel" id="ajclose">Abbrechen</button></div>`);
+  let done = false;
+  const send = (r) => api("POST", `/appleid/jobs/${jid}/answer`, { response: r }).then(() => { $("#aj2fa", form).hidden = true; }, (e) => toast(e.message, true));
+  $("#ajsend", form).onclick = () => { const c = form.code.value.replace(/\D/g, ""); if (c) { send(c); form.code.value = ""; } };
+  form.code.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#ajsend", form).click(); } });
+  $("#ajclose", form).addEventListener("click", () => { if (!done) api("DELETE", `/appleid/jobs/${jid}`).catch(() => {}); });
+  let shown2fa = "";
+  for (;;) {
+    const j = await api("GET", `/appleid/jobs/${jid}`);
+    $("#ajlog", form).textContent = j.log.join("\n") + (j.status === "läuft" ? "\n…" : "");
+    $("#ajlog", form).scrollTop = 1e9;
+    const bar = $("#ajbar", form);
+    bar.hidden = j.progress == null || j.status !== "läuft";
+    if (j.progress != null) $("progress", bar).value = j.progress;
+    const t = j.need_2fa;
+    $("#aj2fa", form).hidden = !t;
+    if (t && JSON.stringify(t) !== shown2fa) {
+      shown2fa = JSON.stringify(t);
+      $("#aj2msg", form).innerHTML = `<b>Zwei-Faktor-Code</b> – ${esc(t.message || "")}${t.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(t.last_error)}</div>` : ""}`;
+      $("#ajalt", form).innerHTML = `<button type="button" class="sm" data-r="devices">An Apple-Geräte senden</button>
+        ${(t.numbers || []).map((n) => `<button type="button" class="sm" data-r="sms:${n.id}">SMS an ${esc(n.number)}</button>`).join("")}
+        ${t.unknown ? "" : '<button type="button" class="sm" data-r="resend">Neu senden</button>'}`;
+      $$("[data-r]", form).forEach((b) => (b.onclick = () => send(b.dataset.r)));
+      form.code.focus();
+    }
+    if (j.status !== "läuft") {
+      done = true; $("#ajclose", form).textContent = "Schließen";
+      if (j.status === "fertig") { toast("Fertig"); $("#modal").close(); }
+      else if (j.status === "fehler") $("#ajlog", form).textContent += `\n\nFehler: ${j.error}`;
+      return j;
+    }
+    if (!$("#modal").open) return j;
+    await sleep(1000);
+  }
+}
+
+async function appleBuildDialog(b, a) {
+  const [st, pst] = await Promise.all([api("GET", "/appleid"), api("GET", "/pairing")]);
+  const locks = pst.pairings.filter((p) => p.kind === "lockdown");
+  if (!st.accounts.length || !locks.length) {
+    toast(!st.accounts.length ? "Zuerst unter „Apple-ID-Installation“ einen Account anmelden" : "Zuerst unter „Pairing-Dateien“ eine Pairing-Datei erzeugen", true);
+    return;
+  }
+  const form = modal(`<h2>${esc(a.name)} ${esc(b.version)} mit Apple-ID</h2>
+    <div class="stack"><label>Account <select name="account">${st.accounts.map((x) => `<option value="${x.id}">${esc(x.email)}</option>`).join("")}</select></label>
+      <label>iPhone <select name="pairing">${locks.map((p) => `<option value="${p.id}">${esc(p.name || p.udid)}</option>`).join("")}</select></label>
+      <div class="row"><label class="check"><input type="radio" name="via" value="wifi" checked> per WLAN</label><label class="check"><input type="radio" name="via" value="usb"> per USB</label>
+        <label class="check"><input type="checkbox" name="auto" checked> automatisch erneuern</label></div>
+      <div class="muted small">Kostenloses Konto: 7 Tage gültig, höchstens 3 Apps gleichzeitig. Die Bundle-ID bekommt die Team-ID angehängt.</div></div>
+    <div class="row" style="margin-top:16px"><button class="primary">Installieren</button><button value="cancel">Abbrechen</button></div>`,
+    async (f) => {
+      const { job } = await api("POST", `/appleid/${f.get("account")}/install`, { pairing_id: +f.get("pairing"), source: { kind: "build", build_id: b.id }, via: f.get("via"), auto_refresh: f.get("auto") === "on" });
+      setTimeout(() => appleJob(job, "Installieren"), 0);
+    });
+  return form;
+}
+
+const daysLeft = (iso) => (iso ? Math.round((new Date(iso) - Date.now()) / 864e5 * 10) / 10 : null);
+
+async function renderAppleId() {
+  const [st, pst] = await Promise.all([api("GET", "/appleid"), api("GET", "/pairing")]);
+  const locks = pst.pairings.filter((p) => p.kind === "lockdown");
+  view.innerHTML = `<div class="head"><div><h1>Apple-ID-Installation</h1>
+      <div class="muted">LiveContainer + SideStore oder eigene Apps mit einer (Zweit-)Apple-ID signieren und per WLAN aufs iPhone bringen – wie iloader, nur vom Server. Kostenloses Konto: 7 Tage gültig, höchstens 3 Apps, der Server erneuert automatisch.</div></div></div>
+    ${!st.available ? '<div class="panel"><span class="badge err">ipas-sideload fehlt</span> Bitte Docker-Image aktualisieren.</div>' : ""}
+    ${!st.anisette_ok ? `<div class="panel"><span class="badge err">Anisette</span> Anisette-Server unter <code>${esc(st.anisette_url)}</code> nicht erreichbar. Den Dienst <code>anisette</code> aus der docker-compose.yml starten (oder <code>ANISETTE_URL</code> setzen).</div>` : ""}
+
+    <div class="panel stack"><h2>Apple-Accounts</h2>
+      ${st.accounts.length ? `<table><tbody>${st.accounts.map((a) => `<tr data-aid="${a.id}"><td><b>${esc(a.email)}</b>${a.name ? ` · ${esc(a.name)}` : ""}
+          <div class="muted small">${a.team_id ? `Team ${esc(a.team_name || "")} (${esc(a.team_id)}) · ` : ""}angemeldet ${fmtDate(a.last_login)}</div>
+          ${a.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(a.last_error)}</div>` : ""}</td>
+        <td class="row" style="justify-content:flex-end"><button class="sm" data-relogin>Neu anmelden</button><button class="sm danger" data-adel>Entfernen</button></td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Noch kein Account.</div>'}
+      <form class="row" id="aform"><input name="email" type="email" autocomplete="username" placeholder="Apple-ID (E-Mail)" required style="width:240px">
+        <input name="password" type="password" autocomplete="current-password" placeholder="Passwort" required style="width:180px"><button class="primary sm">Anmelden</button></form>
+      <div class="muted small">Am besten eine Zweit-Apple-ID. Das Passwort wird verschlüsselt gespeichert, damit die wöchentliche Erneuerung ohne dich läuft. Beim ersten Mal fragt Apple einen Zwei-Faktor-Code ab.</div></div>
+
+    <div class="panel stack"><h2>Installieren</h2>
+      ${!st.accounts.length ? '<div class="muted small">Zuerst oben einen Apple-Account anmelden.</div>'
+        : !locks.length ? '<div class="muted small">Für dieses iPhone fehlt noch die Pairing-Datei. Unter <a href="#/pairing">Pairing-Dateien</a> einmal per USB erzeugen.</div>'
+        : `<form class="stack" id="iform">
+        <div class="row"><label>Account <select name="account">${st.accounts.map((a) => `<option value="${a.id}">${esc(a.email)}</option>`).join("")}</select></label>
+          <label>iPhone <select name="pairing">${locks.map((p) => `<option value="${p.id}">${esc(p.name || p.udid)}${p.ios ? " (iOS " + esc(p.ios) + ")" : ""}</option>`).join("")}</select></label></div>
+        <div class="row"><label>App <select name="kind"><option value="lc-sidestore">LiveContainer + SideStore</option><option value="sidestore">SideStore</option><option value="url">Andere IPA (Link)</option></select></label>
+          <label>Version <select name="channel"><option value="stable">Stable</option><option value="nightly">Nightly</option></select></label>
+          <input name="url" type="url" placeholder="https://…/App.ipa" hidden style="width:280px"></div>
+        <div class="row"><label class="check"><input type="radio" name="via" value="wifi" checked> per WLAN</label><label class="check"><input type="radio" name="via" value="usb"> per USB</label>
+          <label class="check"><input type="checkbox" name="auto" checked> automatisch erneuern</label></div>
+        <div><button class="primary">Installieren</button></div></form>`}
+      <div class="muted small">Eigene Apps aus der Bibliothek: auf der App-Seite „Mit Apple-ID installieren“.</div></div>
+
+    <div class="panel"><h2>Installiert</h2>
+      ${st.sideloads.length ? `<table><tbody>${st.sideloads.map((x) => { const d = daysLeft(x.expires_at); return `<tr data-sid="${x.id}">
+          <td><b>${esc(x.app_name || x.bundle_id)}</b> <span class="badge">${x.via === "usb" ? "USB" : "WLAN"}</span>
+            <div class="muted small">${esc(x.device || x.udid)} · ${esc(x.email)} · ${d == null ? "" : d > 0 ? `läuft noch ${String(d).replace(".", ",")} Tage` : '<span class="badge err">abgelaufen</span>'}</div>
+            ${x.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(x.last_error)}</div>` : ""}</td>
+          <td class="row" style="justify-content:flex-end"><label class="check small"><input type="checkbox" data-auto ${x.auto_refresh ? "checked" : ""}> automatisch</label>
+            <button class="sm primary" data-refresh>Jetzt erneuern</button><button class="sm danger" data-sdel>Entfernen</button></td></tr>`; }).join("")}</tbody></table>`
+        : '<div class="muted small">Noch nichts installiert.</div>'}</div>`;
+
+  $("#aform").onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const { job } = await api("POST", "/appleid", { email: f.get("email"), password: f.get("password") });
+    e.target.reset();
+    await appleJob(job, "Bei Apple anmelden");
+    renderAppleId();
+  });
+  $$("tr[data-aid]").forEach((tr) => {
+    const id = tr.dataset.aid;
+    $("[data-relogin]", tr).onclick = guard(async () => { const { job } = await api("POST", `/appleid/${id}`, {}); await appleJob(job, "Bei Apple anmelden"); renderAppleId(); });
+    $("[data-adel]", tr).onclick = guard(async () => { if (!confirm("Account und gespeichertes Passwort entfernen? Installierte Apps laufen bis zum Ablauf weiter.")) return; await api("DELETE", `/appleid/${id}`); renderAppleId(); });
+  });
+  const iform = $("#iform");
+  if (iform) {
+    const sync = () => { const url = iform.kind.value === "url"; iform.url.hidden = !url; iform.url.required = url; iform.channel.parentElement.hidden = url; };
+    iform.kind.onchange = sync; sync();
+    iform.onsubmit = guard(async (e) => {
+      e.preventDefault();
+      const src = iform.kind.value === "url" ? { kind: "url", url: iform.url.value } : { kind: iform.kind.value, channel: iform.channel.value };
+      const { job } = await api("POST", `/appleid/${iform.account.value}/install`, { pairing_id: +iform.pairing.value, source: src, via: iform.via.value, auto_refresh: iform.auto.checked });
+      await appleJob(job, "Installieren");
+      renderAppleId();
+    });
+  }
+  $$("tr[data-sid]").forEach((tr) => {
+    const id = tr.dataset.sid;
+    $("[data-auto]", tr).onchange = guard(async (e) => { await api("PATCH", `/sideloads/${id}`, { auto_refresh: e.target.checked }); });
+    $("[data-refresh]", tr).onclick = guard(async () => { const { job } = await api("POST", `/sideloads/${id}/refresh`, {}); await appleJob(job, "Erneuern"); renderAppleId(); });
+    $("[data-sdel]", tr).onclick = guard(async () => { if (!confirm("Aus der Liste entfernen? (Die App bleibt auf dem iPhone, wird aber nicht mehr erneuert.)")) return; await api("DELETE", `/sideloads/${id}`); renderAppleId(); });
+  });
+}
 
 // -------------------------------------------------------------- downloads --
 const dlStatus = { wartet: "wartet", läuft: "lädt", auswahl: "Auswahl nötig", fertig: "fertig", fehler: "Fehler", abgebrochen: "abgebrochen" };

@@ -230,6 +230,30 @@ löschen. **Wer eine Pairing-Datei hat, kann das iPhone im Netz steuern** – ni
 Werkzeug: `helpers/ipas-pair` (Rust, auf Basis der MIT-lizenzierten Bibliothek
 [idevice](https://github.com/jkcoxson/idevice)), wird beim Docker-Build mitgebaut.
 
+## Apple-ID-Installation (LiveContainer + SideStore, kostenloses Konto)
+
+Seite **Apple-ID-Installation**: Mit einer (Zweit-)Apple-ID signiert der Server Apps über das kostenlose
+Entwicklerkonto und installiert sie per WLAN oder USB – wie iloader, nur vom Server aus.
+
+1. Den Dienst `anisette` aus der `docker-compose.yml` mitstarten (`docker compose up -d`). Er liefert die
+   „Anisette-Daten“, die Apple für die Anmeldung verlangt, und läuft nur lokal (`127.0.0.1:6969`).
+   ipa-source findet ihn automatisch (`http://anisette:6969`, bei `network_mode: host` `http://127.0.0.1:6969`),
+   sonst `ANISETTE_URL` setzen. Das Volume `data/anisette-v3` nicht löschen, sonst fragt Apple erneut nach 2FA.
+2. Apple-ID und Passwort eintragen, den Zwei-Faktor-Code eingeben. Das Passwort wird verschlüsselt gespeichert,
+   damit die Erneuerung ohne dich läuft.
+3. Für das iPhone muss eine Pairing-Datei existieren (Seite **Pairing-Dateien**, einmal per USB).
+4. „LiveContainer + SideStore“ (Stable/Nightly), „SideStore“ oder eine IPA per Link wählen und installieren.
+   Eigene Apps aus der Bibliothek: auf der App-Seite beim Build **Apple-ID**.
+   Bei SideStore schreibt der Server die Pairing-Datei gleich mit hinein.
+
+Kostenloses Konto: Apps laufen **7 Tage**, höchstens **3 Apps** gleichzeitig, wenige neue App-IDs pro Woche
+(Unter-Bundles teilen sich deshalb die App-ID der Haupt-App). Der Server erneuert installierte Apps automatisch
+etwa 1,5 Tage vor Ablauf per WLAN (abschaltbar pro App). Sind alle Zertifikatsplätze belegt, widerruft er nur
+Zertifikate, die er selbst angelegt hat (Name „ipa-source“), nie das von SideStore oder einem anderen Computer.
+
+Werkzeug: `helpers/ipas-sideload` (Rust, auf Basis der MIT-lizenzierten Bibliothek
+[isideload](https://github.com/nab138/isideload), die auch iloader verwendet).
+
 ## Upload aus CI
 
 Token mit Scope `upload` erstellen (*Feed & Zugänge*), dann:

@@ -108,13 +108,13 @@ class _TmpFile:
             pass
 
 
-def run(args, timeout=60, on_event=None, on_start=None):
-    """Run the helper; returns the final result dict. Raises RuntimeError on failure."""
-    exe = helper()
+def run(args, timeout=60, on_event=None, on_start=None, exe=None, env=None):
+    """Run a helper (default ipas-pair); returns the final result dict. Raises RuntimeError on failure."""
+    exe = exe or helper()
     if not exe:
         raise RuntimeError("ipas-pair ist in diesem Image nicht enthalten")
     p = subprocess.Popen([exe, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         env={**os.environ, "RUST_LOG": "off"})
+                         env={**os.environ, "RUST_LOG": "off", **(env or {})})
     if on_start:
         on_start(p)
     timer = threading.Timer(timeout, p.kill)

@@ -11,7 +11,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import api, auth, config, db, feed, signing, store, sync, webdav
+from . import api, appleid, auth, config, db, feed, signing, store, sync, webdav
 
 STATIC = Path(__file__).parent / "static"
 
@@ -187,6 +187,7 @@ async def lifespan(app):
     except Exception as e:
         db.log_event("error", f"Icon-Prüfung: {e}")
     sync.start()
+    appleid.start()
     db.log_event("info", f"ipa-source {config.VERSION} gestartet, Daten in {config.DATA_DIR}")
     yield
 

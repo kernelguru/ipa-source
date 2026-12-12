@@ -199,6 +199,35 @@ SCHEMA = [
         UNIQUE (udid, kind)
     );
     """,
+    # v8: Apple-ID sideloading (free developer account) and installed apps to refresh
+    """
+    CREATE TABLE IF NOT EXISTS apple_accounts (
+        id INTEGER PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_enc TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        team_id TEXT NOT NULL DEFAULT '',
+        team_name TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        last_login TEXT,
+        last_error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS sideloads (
+        id INTEGER PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES apple_accounts(id) ON DELETE CASCADE,
+        udid TEXT NOT NULL,
+        device TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL,                      -- {"kind": "lc-sidestore"|"sidestore"|"build"|"url", ...}
+        app_name TEXT NOT NULL DEFAULT '',
+        bundle_id TEXT NOT NULL DEFAULT '',
+        via TEXT NOT NULL DEFAULT 'wifi',
+        auto_refresh INTEGER NOT NULL DEFAULT 1,
+        installed_at TEXT,
+        expires_at TEXT,
+        last_error TEXT NOT NULL DEFAULT '',
+        UNIQUE (account_id, udid, source)
+    );
+    """,
 ]
 
 

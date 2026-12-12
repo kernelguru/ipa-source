@@ -3,7 +3,7 @@ import os
 import secrets
 from pathlib import Path
 
-VERSION = "0.7.5"
+VERSION = "0.8.0"
 API_VERSION = "v1"
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data")).resolve()
@@ -37,6 +37,8 @@ IDEVICEINSTALLER_BIN = os.environ.get("IDEVICEINSTALLER_BIN", "ideviceinstaller"
 IDEVICE_BIN_DIR = os.environ.get("IDEVICE_BIN_DIR", "")         # dir with idevice_id, ideviceinfo, idevicepair
 IPAS_PAIR_BIN = os.environ.get("IPAS_PAIR_BIN", "ipas-pair")             # pairing helper (Rust)
 PAIRING_HOST_NAME = os.environ.get("PAIRING_HOST_NAME", "ipa-source")   # name shown on the iPhone
+IPAS_SIDELOAD_BIN = os.environ.get("IPAS_SIDELOAD_BIN", "ipas-sideload")   # Apple-ID helper (Rust)
+ANISETTE_URL = os.environ.get("ANISETTE_URL", "")   # own anisette-v3-server; "" = anisette:6969 / 127.0.0.1:6969
 # Injectable fix libraries (built by .github/workflows/fixes.yml)
 FIXES_DIR = Path(os.environ.get("FIXES_DIR", str(Path(__file__).resolve().parent.parent / "fixes" / "bin")))
 

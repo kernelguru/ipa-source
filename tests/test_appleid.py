@@ -1,0 +1,165 @@
+"""
+Apple-ID sideloading with fake ipas-sideload / ipas-pair helpers.
+Run: python tests/test_appleid.py
+"""
+import io
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PORT = 18769
+BASE = f"http://127.0.0.1:{PORT}"
+TOKEN = None
+UDID = "00008110-001A2B3C4D5E801E"
+
+
+def check(cond, msg):
+    print(("  ok   " if cond else "  FAIL ") + msg)
+    if not cond:
+        raise SystemExit(1)
+
+
+def call(method, path, body=None, raw=None):
+    h = {"Authorization": f"Bearer {TOKEN}"} if TOKEN else {}
+    data = raw
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["Content-Type"] = "application/json"
+    if raw is not None:
+        h["Content-Type"] = "application/octet-stream"
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read())
+        except Exception:
+            return e.code, {}
+
+
+def wait(path, answer=None):
+    j = {}
+    for _ in range(150):
+        _, j = call("GET", path)
+        if answer and j.get("need_2fa"):
+            s, _ = call("POST", path + "/answer", {"response": answer})
+            check(s == 200, "2FA-Code übermittelt")
+            answer = None
+        if j.get("status") != "läuft":
+            return j
+        time.sleep(0.1)
+    raise SystemExit("job timeout")
+
+
+def tiny_ipa():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("Payload/Side.app/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "com.example.sideload", "CFBundleName": "Side", "CFBundleDisplayName": "Side",
+            "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1", "CFBundleExecutable": "Side"}))
+        z.writestr("Payload/Side.app/Side", b"\0" * 64)
+    return buf.getvalue()
+
+
+def main():
+    global TOKEN
+    tmp = Path(tempfile.mkdtemp())
+    fake = ROOT / "tests" / "fake_idevice"
+    log = tmp / "sideload.jsonl"
+    env = {**os.environ, "DATA_DIR": str(tmp / "data"), "NO_PROXY": "127.0.0.1", "IDEVICE_BIN_DIR": str(fake),
+           "IPAS_PAIR_BIN": str(fake / "ipas-pair"), "IPAS_SIDELOAD_BIN": str(fake / "ipas-sideload"),
+           "FAKE_SIDELOAD_LOG": str(log), "FAKE_SPECIAL": "SideStore+LiveContainer",
+           "FAKE_PAIR_LOG": str(tmp / "pair.jsonl"), "ANISETTE_URL": "http://127.0.0.1:1",
+           "ADMIN_USER": "admin", "ADMIN_PASSWORD": "password123", "GITHUB_TOKEN": ""}
+    srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)], cwd=ROOT, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(BASE + "/healthz")
+                break
+            except Exception:
+                time.sleep(0.2)
+        _, d = call("POST", "/api/v1/auth/token", {"username": "admin", "password": "password123", "name": "t"})
+        TOKEN = d["token"]
+
+        print("status")
+        s, st = call("GET", "/api/v1/appleid")
+        check(s == 200 and st["available"] and not st["anisette_ok"] and st["accounts"] == [], "Helper da, Anisette nicht erreichbar gemeldet")
+
+        print("Anmeldung mit 2FA")
+        s, d = call("POST", "/api/v1/appleid", {"email": "Zweit@Example.com", "password": "geheim"})
+        check(s == 202, "gestartet")
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}", answer="123456")
+        check(j["status"] == "fertig", f"angemeldet ({j.get('error')})")
+        _, st = call("GET", "/api/v1/appleid")
+        acc = st["accounts"][0]
+        check(acc["email"] == "zweit@example.com" and acc["team_id"] == "TEAM123" and acc["name"] == "Test User", "Account mit Team gespeichert")
+        raw = b"".join(f.read_bytes() for f in (tmp / "data").glob("ipa-source.db*"))
+        check(b"geheim" not in raw, "Passwort verschlüsselt")
+        s, _ = call("POST", f"/api/v1/appleid/jobs/{d['job']}/answer", {"response": "rm -rf /"})
+        check(s == 400, "ungültige 2FA-Antwort abgelehnt")
+
+        s, d = call("POST", "/api/v1/appleid", {"email": "falsch@example.com", "password": "nope"})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        check(j["status"] == "fehler" and "Passwort" in j["error"], "falsches Passwort → Fehler")
+
+        print("Pairing-Datei + Build")
+        s, d = call("POST", "/api/v1/pairing/usb", {"udid": UDID, "kind": "lockdown"})
+        j = wait(f"/api/v1/pairing/jobs/{d['job']}")
+        pid = j["pairing_id"]
+        s, up = call("PUT", "/api/v1/uploads?filename=Side.ipa", raw=tiny_ipa())
+        check(s in (200, 201), f"IPA hochgeladen ({s})")
+        build_id = (up.get("build") or {}).get("id") or up.get("build_id") or up.get("id")
+        check(build_id, f"Build-ID ({list(up)})")
+
+        print("Installation per WLAN (2FA schon vertraut)")
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/install",
+                    {"pairing_id": pid, "source": {"kind": "build", "build_id": build_id}, "via": "wifi"})
+        check(s == 202, "gestartet")
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        check(j["status"] == "fertig", f"installiert ({j.get('error')})")
+        calls = [json.loads(x) for x in log.read_text().splitlines()]
+        inst = [c for c in calls if c["cmd"] == "install"][-1]
+        check(inst["ip"] == "192.168.1.50" and "udid" not in inst and inst["password"] == "geheim", "per WLAN mit gespeichertem Passwort")
+        check(inst["tmpdir"] and inst["tmpdir"].startswith(str(tmp / "data")), "TMPDIR unter /data")
+        pushes = [json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines() if '"push"' in x]
+        check(pushes and pushes[-1]["path"] == "SideStore/Documents/ALTPairingFile.mobiledevicepairing"
+              and pushes[-1]["bundle"] == "com.example.sideload.TEAM123", "Pairing-Datei in SideStore (LiveContainer) geschrieben")
+        _, st = call("GET", "/api/v1/appleid")
+        sl = st["sideloads"]
+        check(len(sl) == 1 and sl[0]["auto_refresh"] and sl[0]["expires_at"] and sl[0]["bundle_id"].endswith("TEAM123"), "als installiert vermerkt")
+        leftovers = [p for p in (tmp / "data" / "tmp").glob("*") if p.name.startswith(("pair-", "2fa-", "sideload-"))]
+        check(not leftovers, f"keine Temp-Dateien übrig ({leftovers})")
+
+        print("Erneuern / Einstellungen")
+        s, d = call("POST", f"/api/v1/sideloads/{sl[0]['id']}/refresh", {})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        _, st = call("GET", "/api/v1/appleid")
+        check(j["status"] == "fertig" and len(st["sideloads"]) == 1, "erneuert, kein Doppeleintrag")
+        s, _ = call("PATCH", f"/api/v1/sideloads/{sl[0]['id']}", {"auto_refresh": False})
+        _, st = call("GET", "/api/v1/appleid")
+        check(not st["sideloads"][0]["auto_refresh"], "automatische Erneuerung abschaltbar")
+
+        print("Entfernen")
+        s, _ = call("DELETE", f"/api/v1/appleid/{acc['id']}")
+        _, st = call("GET", "/api/v1/appleid")
+        check(s == 200 and not [a for a in st["accounts"] if a["id"] == acc["id"]] and not st["sideloads"]
+              and not (tmp / "data" / "appleid" / str(acc["id"])).exists(), "Account, Einträge und Zustand gelöscht")
+        print("ALL OK")
+    finally:
+        srv.terminate()
+
+
+if __name__ == "__main__":
+    main()
