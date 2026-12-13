@@ -367,37 +367,43 @@ def rp_endpoint(r, ip=""):
     raise RuntimeError(msg)
 
 
-def pairing_bundle(udid) -> bytes:
-    """What SideStore/LiveContainer get: lockdown and RPPairing keys merged into one plist
-    (like iloader), or whichever of the two exists."""
-    import plistlib
-    rows = [r for r in (_lockdown_or_none(udid), _rp_or_none(udid)) if r]
-    if not rows:
-        raise LookupError("Keine Pairing-Datei für dieses iPhone")
-    raw = [_dec(r["data_enc"]) for r in rows]
-    if len(raw) == 1:
-        return raw[0]
-    merged = {}
+def _ios_at_least(version, minimum):
     try:
-        for data in raw:
-            merged.update(plistlib.loads(data))
-    except Exception:
-        return raw[0]                      # not a plist we can merge: lockdown file as is
-    return plistlib.dumps(merged, fmt=plistlib.FMT_XML)
+        parts = tuple(int(x) for x in (version or "").split(".")[:2])
+        return (parts + (0,))[:2] >= minimum
+    except ValueError:
+        return False
+
+
+def pairing_bundle(udid) -> bytes:
+    """The one pairing file SideStore/LiveContainer & co. get – never both merged: newer SideStore
+    rejects a combined file ("pairing file format is ambiguous"). RPPairing whenever there is one
+    (iOS 17.4+; from iOS 26.4 the iPhone hangs up on lockdown), else the classic file."""
+    lock, rp = _lockdown_or_none(udid), _rp_or_none(udid)
+    if not lock and not rp:
+        raise LookupError("Keine Pairing-Datei für dieses iPhone")
+    ios = (rp or lock)["ios"] or (lock or rp)["ios"]
+    if rp and (not lock or not ios or _ios_at_least(ios, (17, 4))):
+        return _dec(rp["data_enc"])
+    return _dec(lock["data_enc"])
 
 
 def wifi_conn_args(udid, ip, stack):
     """Wi-Fi connection args for the helpers: lockdown pairing file if there is one (proven path),
     otherwise the RPPairing tunnel."""
     lock = _lockdown_or_none(udid)
-    if lock:
-        ip = ip or lock["ip"]
-        if not ip:
-            ip = verify_wifi(lock["id"])["ip"]
-        tmp = _TmpFile(_dec(lock["data_enc"]))
-        stack.append(tmp)
-        return ["--ip", ip, "--pairing", tmp.path], "lockdown"
     rp = _rp_or_none(udid)
+    if lock:
+        try:
+            ip = ip or lock["ip"]
+            if not ip or rp:              # with an RPPairing fallback: make sure lockdown still answers
+                ip = verify_wifi(lock["id"], ip)["ip"]
+            tmp = _TmpFile(_dec(lock["data_enc"]))
+            stack.append(tmp)
+            return ["--ip", ip, "--pairing", tmp.path], "lockdown"
+        except Exception:
+            if not rp:
+                raise
     if not rp:
         raise LookupError("Keine Pairing-Datei für dieses iPhone")
     ip, port = rp_endpoint(rp, ip)

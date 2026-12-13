@@ -147,11 +147,18 @@ def main():
         j = wait(f"/api/v1/pairing/jobs/{d['job']}")
         check(j["status"] == "fertig", f"RPPairing per WLAN ({j.get('error')})")
         rp_id = j["pairing_id"]
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/install",
+                    {"pairing_id": pid, "source": {"kind": "build", "build_id": build_id}, "via": "wifi"})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        pdata = [json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines() if '"push-data"' in x][-1]["data"]
+        inst = [json.loads(x) for x in log.read_text().splitlines() if '"install"' in x][-1]
+        check(j["status"] == "fertig" and pdata == "<plist>wifi-rp</plist>", f"beide vorhanden → nur RPPairing in SideStore ({pdata[:30]})")
+        check("pairing" in inst and "rp" not in inst, "Installation weiter über klassische Datei (bewährter Weg)")
         s, _ = call("DELETE", f"/api/v1/pairing/{pid}")
         s, v = call("POST", f"/api/v1/pairing/{rp_id}/verify", {})
         check(s == 200 and v["ip"] == "192.168.1.50" and v["rp_port"] == 49152, f"WLAN prüfen nur mit RPPairing ({v})")
         s, d = call("POST", f"/api/v1/pairing/{rp_id}/push", {"bundle_id": "com.stik.sj", "path": "pairingFile.plist", "via": "wifi"})
-        pcalls = [json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines()]
+        pcalls = [c for c in (json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines()) if c["cmd"] == "push"]
         check(s == 200 and "rp" in pcalls[-1] and pcalls[-1]["port"] == "49152", "In App schreiben über Tunnel")
         _, st = call("GET", "/api/v1/appleid")
         dev = [x for x in st["devices"] if x["udid"] == UDID][0]

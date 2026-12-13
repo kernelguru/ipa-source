@@ -254,7 +254,10 @@ Entwicklerkonto und installiert sie per WLAN oder USB – wie iloader, nur vom S
    der Server nur und zeigt einen Installationslink (`/install/sl-…`, braucht HTTPS; ob iOS Apps vom kostenlosen
    Konto so annimmt, ist nicht garantiert). Für Safari genügt die UDID, eine Pairing-Datei ist nicht nötig.
    Eigene Apps aus der Bibliothek: auf der App-Seite beim Build **Apple-ID**.
-   Bei SideStore schreibt der Server die Pairing-Datei gleich mit hinein.
+   Bei SideStore schreibt der Server die Pairing-Datei gleich mit hinein – immer nur eine: RPPairing, wenn
+   vorhanden (iOS 17.4+), sonst die klassische (eine zusammengeführte Datei lehnt neueres SideStore ab).
+   Mit RPPairing **SideStore Nightly (0.7)** nehmen; Stable 0.6.x kann es nicht und meldet beim Aktualisieren
+   „nicht mit WLAN/VPN verbunden“.
 
 Kostenloses Konto: Apps laufen **7 Tage**, höchstens **3 Apps** gleichzeitig, wenige neue App-IDs pro Woche
 (Unter-Bundles teilen sich deshalb die App-ID der Haupt-App). Der Server erneuert installierte Apps automatisch

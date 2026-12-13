@@ -846,8 +846,9 @@ async function renderAppleId() {
           <label>iPhone <select name="pairing">${devOptions(devs)}</select></label>
           <input name="udid" placeholder="UDID des iPhones" hidden class="mono" style="width:300px"></div>
         <div class="row"><label>App <select name="kind"><option value="lc-sidestore">LiveContainer + SideStore</option><option value="sidestore">SideStore</option><option value="url">Andere IPA (Link)</option></select></label>
-          <label>Version <select name="channel"><option value="stable">Stable</option><option value="nightly">Nightly</option></select></label>
+          <label>Version <select name="channel"><option value="nightly" selected>Nightly</option><option value="stable">Stable</option></select></label>
           <input name="url" type="url" placeholder="https://…/App.ipa" hidden style="width:280px"></div>
+        <div class="small" data-stable-hint hidden><span class="badge err">Hinweis</span> SideStore Stable (0.6.x) kann keine RPPairing-Datei – ab iOS 26.4 meldet es dann „VPN/WLAN nicht verbunden“ und aktualisiert nicht. Nightly (0.7) nehmen.</div>
         ${viaRadios(devs.length)}
         <div><button class="primary">Installieren</button></div></form>`}
       <div class="muted small">Eigene Apps aus der Bibliothek: auf der App-Seite „Mit Apple-ID installieren“.</div></div>
@@ -878,8 +879,11 @@ async function renderAppleId() {
   });
   const iform = $("#iform");
   if (iform) {
-    const sync = () => { const url = iform.kind.value === "url"; iform.url.hidden = !url; iform.url.required = url; iform.channel.parentElement.hidden = url; };
-    iform.kind.onchange = sync; sync();
+    const sync = () => {
+      const url = iform.kind.value === "url"; iform.url.hidden = !url; iform.url.required = url; iform.channel.parentElement.hidden = url;
+      $("[data-stable-hint]", iform).hidden = url || iform.channel.value !== "stable";
+    };
+    iform.kind.onchange = sync; iform.channel.onchange = sync; sync();
     bindVia(iform);
     iform.onsubmit = guard(async (e) => {
       e.preventDefault();

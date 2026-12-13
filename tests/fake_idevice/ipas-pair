@@ -28,6 +28,9 @@ elif cmd == "apps":
                        {"bundle_id": "com.example.other", "name": "Other", "bundle_name": "Other", "version": "1", "file_sharing": False}])
 elif cmd == "push":
     data = open(f["file"], "rb").read()
+    if log:
+        with open(log, "a") as fh:
+            fh.write(json.dumps({"cmd": "push-data", "data": data.decode(errors="replace")}) + "\n")
     out(ok=True, path="/Documents/" + f["path"], via="documents", size=len(data))
 elif cmd == "verify":
     if f["ip"] != "192.168.1.50":

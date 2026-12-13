@@ -34,7 +34,8 @@ SOURCES = {
                   "https://github.com/SideStore/SideStore/releases/latest/download/SideStore.ipa",
                   "https://github.com/SideStore/SideStore/releases/download/nightly/SideStore.ipa"),
 }
-# where SideStore looks for its pairing file after install (relative to Documents)
+# where SideStore looks for its pairing file after install (relative to Documents); it gets
+# exactly one pairing file (RPPairing preferred), see pairing.pairing_bundle
 PAIRING_TARGET = {
     "SideStore+LiveContainer": "SideStore/Documents/ALTPairingFile.mobiledevicepairing",
     "SideStore": "ALTPairingFile.mobiledevicepairing",
