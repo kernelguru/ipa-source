@@ -46,6 +46,14 @@ if cmd == "login":
     out(event="progress", message="Melde bei Apple an")
     need_2fa()
     out(ok=True, name="Test User", teams=[{"id": "TEAM123", "name": "Test User", "type": "free"}])
+elif cmd == "certs":
+    need_2fa()
+    out(ok=True, team_id="TEAM123", certs=[
+        {"serial": "1A2B3C4D5E6F", "name": "iOS Development: Test", "machine_name": "SideStore", "expires": "2027-01-01T00:00:00Z", "status": "Issued"},
+        {"serial": "ABCDEF123456", "name": "iOS Development: Test", "machine_name": "ipa-source", "expires": "2027-02-01T00:00:00Z", "status": "Issued"}])
+elif cmd == "revoke":
+    need_2fa()
+    out(ok=True, revoked=f["serial"].split(","))
 elif cmd == "sign":
     need_2fa()
     assert f.get("device-udid"), "device-udid missing"

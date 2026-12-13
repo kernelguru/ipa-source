@@ -711,7 +711,15 @@ async function appleJob(jid, title) {
     if (j.status !== "läuft") {
       done = true; $("#ajclose", form).textContent = "Schließen";
       if (j.status === "fertig") { toast("Fertig"); $("#modal").close(); }
-      else if (j.status === "fehler") $("#ajlog", form).textContent += `\n\nFehler: ${j.error}`;
+      else if (j.status === "fehler") {
+        $("#ajlog", form).textContent += `\n\nFehler: ${j.error}`;
+        if (/Zertifikatsplätze/.test(j.error) && j.account_id) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "primary"; b.textContent = "Zertifikate verwalten";
+          b.onclick = guard(() => appleCerts(j.account_id));
+          $("#ajclose", form).before(b);
+        }
+      }
       return j;
     }
     if (!$("#modal").open) return j;
@@ -767,6 +775,31 @@ async function startAppleInstall(form, source) {
   return j;
 }
 
+async function appleCerts(aid) {
+  const { job } = await api("POST", `/appleid/${aid}/certs`, {});
+  const j = await appleJob(job, "Zertifikate abrufen");
+  if (j.status !== "fertig") return;
+  const certs = j.result.certs;
+  const form = modal(`<h2>Entwicklerzertifikate</h2>
+    <div class="muted small">Ein kostenloses Konto hat nur wenige Plätze. Widerrufen macht alle Apps unbrauchbar, die mit diesem Zertifikat signiert sind (sie starten nicht mehr) – bei Zertifikaten eines Tools, das du nicht mehr nutzt, ist das egal.</div>
+    ${certs.length ? `<table style="margin-top:10px"><tbody>${certs.map((c, i) => `<tr><td><label class="check"><input type="checkbox" data-i="${i}"></label></td>
+      <td><b>${esc(c.machine_name || "unbekannter Rechner")}</b> ${c.own ? '<span class="badge release">ipa-source</span>' : ""}
+        <div class="muted small mono">${esc(c.serial || "")}</div>
+        <div class="muted small">${esc(c.name || "")}${c.expires ? " · läuft ab " + fmtDate(c.expires) : ""}${c.status ? " · " + esc(c.status) : ""}</div></td></tr>`).join("")}</tbody></table>`
+      : '<div class="muted small" style="margin-top:10px">Keine Zertifikate vorhanden.</div>'}
+    <div class="row" style="margin-top:16px"><button type="button" class="danger" id="crev" disabled>Ausgewählte widerrufen</button><button value="cancel">Schließen</button></div>`);
+  const sel = () => $$("[data-i]", form).filter((x) => x.checked).map((x) => certs[+x.dataset.i]);
+  $$("[data-i]", form).forEach((x) => (x.onchange = () => ($("#crev", form).disabled = !sel().length)));
+  $("#crev", form).onclick = guard(async () => {
+    const chosen = sel();
+    const foreign = chosen.filter((c) => !c.own).map((c) => c.machine_name || c.serial);
+    if (!confirm(`${chosen.length} Zertifikat(e) widerrufen?${foreign.length ? `\n\nNicht von ipa-source: ${foreign.join(", ")}. Apps, die damit signiert sind, starten danach nicht mehr.` : ""}`)) return;
+    const { job: rj } = await api("POST", `/appleid/${aid}/revoke`, { serials: chosen.map((c) => c.serial) });
+    const r = await appleJob(rj, "Widerrufen");
+    if (r.status === "fertig") toast("Widerrufen – jetzt erneut installieren");
+  });
+}
+
 async function appleBuildDialog(b, a) {
   const st = await api("GET", "/appleid");
   if (!st.accounts.length) { toast("Zuerst unter „Apple-ID-Installation“ einen Account anmelden", true); return; }
@@ -801,7 +834,7 @@ async function renderAppleId() {
       ${st.accounts.length ? `<table><tbody>${st.accounts.map((a) => `<tr data-aid="${a.id}"><td><b>${esc(a.email)}</b>${a.name ? ` · ${esc(a.name)}` : ""}
           <div class="muted small">${a.team_id ? `Team ${esc(a.team_name || "")} (${esc(a.team_id)}) · ` : ""}angemeldet ${fmtDate(a.last_login)}</div>
           ${a.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(a.last_error)}</div>` : ""}</td>
-        <td class="row" style="justify-content:flex-end"><button class="sm" data-relogin>Neu anmelden</button><button class="sm danger" data-adel>Entfernen</button></td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Noch kein Account.</div>'}
+        <td class="row" style="justify-content:flex-end"><button class="sm" data-certs>Zertifikate</button><button class="sm" data-relogin>Neu anmelden</button><button class="sm danger" data-adel>Entfernen</button></td></tr>`).join("")}</tbody></table>` : '<div class="muted small">Noch kein Account.</div>'}
       <form class="row" id="aform"><input name="email" type="email" autocomplete="username" placeholder="Apple-ID (E-Mail)" required style="width:240px">
         <input name="password" type="password" autocomplete="current-password" placeholder="Passwort" required style="width:180px"><button class="primary sm">Anmelden</button></form>
       <div class="muted small">Am besten eine Zweit-Apple-ID. Das Passwort wird verschlüsselt gespeichert, damit die wöchentliche Erneuerung ohne dich läuft. Beim ersten Mal fragt Apple einen Zwei-Faktor-Code ab.</div></div>
@@ -840,6 +873,7 @@ async function renderAppleId() {
   $$("tr[data-aid]").forEach((tr) => {
     const id = tr.dataset.aid;
     $("[data-relogin]", tr).onclick = guard(async () => { const { job } = await api("POST", `/appleid/${id}`, {}); await appleJob(job, "Bei Apple anmelden"); renderAppleId(); });
+    $("[data-certs]", tr).onclick = guard(() => appleCerts(id));
     $("[data-adel]", tr).onclick = guard(async () => { if (!confirm("Account und gespeichertes Passwort entfernen? Installierte Apps laufen bis zum Ablauf weiter.")) return; await api("DELETE", `/appleid/${id}`); renderAppleId(); });
   });
   const iform = $("#iform");

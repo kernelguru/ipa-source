@@ -494,6 +494,34 @@ def ota_manifest(s, base):
     }]})
 
 
+def _do_certs(jid, aid):
+    res = _run(jid, _account(aid), ["certs"], timeout=900)
+    own = config.PAIRING_HOST_NAME
+    certs = sorted(res.get("certs") or [], key=lambda c: c.get("expires") or "")
+    for c in certs:
+        c["own"] = (c.get("machine_name") or "") == "ipa-source" or (c.get("machine_name") or "") == own
+    return {"certs": certs}
+
+
+def start_certs(aid) -> str:
+    _account(aid)
+    return _spawn(_job("certs", account_id=aid), _do_certs, aid)
+
+
+def _do_revoke(jid, aid, serials):
+    res = _run(jid, _account(aid), ["revoke", "--serial", ",".join(serials)], timeout=900)
+    db.log_event("info", f"Apple-Zertifikat(e) widerrufen: {', '.join(serials)}")
+    return res
+
+
+def start_revoke(aid, serials) -> str:
+    _account(aid)
+    serials = [str(x).strip() for x in (serials or []) if re.fullmatch(r"[0-9A-Fa-f]{6,64}", str(x).strip())]
+    if not serials:
+        raise ValueError("Kein gültiges Zertifikat gewählt")
+    return _spawn(_job("revoke", account_id=aid), _do_revoke, aid, serials)
+
+
 def set_auto_refresh(sid, on: bool):
     db.execute("UPDATE sideloads SET auto_refresh=? WHERE id=?", int(bool(on)), sid)
 

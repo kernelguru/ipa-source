@@ -967,6 +967,18 @@ async def appleid_install(request):
 
 
 @endpoint("full")
+async def appleid_certs(request):
+    return JSONResponse({"job": await _pcall(appleid.start_certs, request.path_params["id"])}, status_code=202)
+
+
+@endpoint("full")
+async def appleid_revoke(request):
+    b = await body(request)
+    jid = await _pcall(appleid.start_revoke, request.path_params["id"], b.get("serials") or [])
+    return JSONResponse({"job": jid}, status_code=202)
+
+
+@endpoint("full")
 async def appleid_job(request):
     jid = request.path_params["jid"]
     if request.method == "DELETE":
@@ -1167,6 +1179,8 @@ def routes():
         Route(p + "/appleid/jobs/{jid}/answer", appleid_answer, methods=["POST"]),
         Route(p + "/appleid/{id:int}", appleid_account, methods=["POST", "DELETE"]),
         Route(p + "/appleid/{id:int}/install", appleid_install, methods=["POST"]),
+        Route(p + "/appleid/{id:int}/certs", appleid_certs, methods=["POST"]),
+        Route(p + "/appleid/{id:int}/revoke", appleid_revoke, methods=["POST"]),
         Route(p + "/sideloads/{id:int}", sideload_detail, methods=["PATCH", "DELETE"]),
         Route(p + "/sideloads/{id:int}/refresh", sideload_refresh, methods=["POST"]),
         Route(p + "/pairing", pairing_status, methods=["GET"]),

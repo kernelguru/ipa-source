@@ -299,7 +299,7 @@ async fn sign_for(a: &Args, udid: &str, device_name: &str) -> Res<Signed> {
                     .map(|c| c.machine_name.clone().unwrap_or_else(|| "?".into()))
                     .collect();
                 return Err::<Option<Vec<String>>, rootcause::Report>(rootcause::report!(
-                    "Alle Zertifikatsplätze belegt ({}) – eines davon in den Einstellungen widerrufen",
+                    "Alle Zertifikatsplätze belegt ({}) – unter „Zertifikate“ beim Apple-Account eines widerrufen",
                     names.join(", ")
                 ));
             }

@@ -191,6 +191,18 @@ def main():
             gone = e.code == 404
         check(gone and not list((tmp / "data" / "appleid" / "ota").glob("*.ipa")), "Link und IPA nach Entfernen weg")
 
+        print("Zertifikate")
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/certs", {})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        certs = (j.get("result") or {}).get("certs") or []
+        check(j["status"] == "fertig" and len(certs) == 2 and [c["own"] for c in certs] == [False, True], "Liste mit Herkunft")
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/revoke", {"serials": ["1A2B3C4D5E6F", "x; rm -rf"]})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        rv = [json.loads(x) for x in log.read_text().splitlines() if '"revoke"' in x][-1]
+        check(j["status"] == "fertig" and rv["serial"] == "1A2B3C4D5E6F", "nur gültige Seriennummer widerrufen")
+        s, _ = call("POST", f"/api/v1/appleid/{acc['id']}/revoke", {"serials": []})
+        check(s == 400, "leere Auswahl abgelehnt")
+
         print("Erneuern / Einstellungen")
         s, d = call("POST", f"/api/v1/sideloads/{sl[0]['id']}/refresh", {})
         j = wait(f"/api/v1/appleid/jobs/{d['job']}")
