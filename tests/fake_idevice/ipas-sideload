@@ -46,10 +46,21 @@ if cmd == "login":
     out(event="progress", message="Melde bei Apple an")
     need_2fa()
     out(ok=True, name="Test User", teams=[{"id": "TEAM123", "name": "Test User", "type": "free"}])
+elif cmd == "sign":
+    need_2fa()
+    assert f.get("device-udid"), "device-udid missing"
+    import plistlib, zipfile
+    with zipfile.ZipFile(f["out"], "w") as z:
+        z.writestr("Payload/Side.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "com.example.sideload.TEAM123",
+                                                                  "CFBundleShortVersionString": "3.1"}))
+    out(ok=True, udid=f["device-udid"], device=f.get("device-name", ""), bundle_id="com.example.sideload.TEAM123",
+        team_id="TEAM123", team="Test User", special=os.environ.get("FAKE_SPECIAL") or None, size=os.path.getsize(f["out"]))
 elif cmd == "install":
     need_2fa()
     assert os.path.exists(f["ipa"]), "ipa missing"
     assert os.path.exists(f["embed-pairing"]), "pairing missing"
+    if "rp" in f:
+        assert os.path.exists(f["rp"]) and f.get("port") and f.get("device-udid"), "rp args incomplete"
     for p in (10, 50, 100):
         out(event="progress", phase="sign", progress=p, message="Signiere App")
     for p in (20, 60, 100):

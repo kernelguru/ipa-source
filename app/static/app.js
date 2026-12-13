@@ -719,32 +719,78 @@ async function appleJob(jid, title) {
   }
 }
 
+const devOptions = (devs) =>
+  devs.map((d) => `<option value="${d.pairing_id}" data-udid="${esc(d.udid)}">${esc(d.name || d.udid)}${d.ios ? " (iOS " + esc(d.ios) + ")" : ""}${d.kinds.includes("lockdown") ? "" : " · RPPairing"}</option>`).join("")
+  + '<option value="0">Anderes iPhone (nur Safari, UDID eingeben)</option>';
+
+const viaRadios = (hasDevs) => `<div class="row">
+    <label class="check"><input type="radio" name="via" value="wifi" ${hasDevs ? "checked" : "disabled"}> per WLAN</label>
+    <label class="check"><input type="radio" name="via" value="usb" ${hasDevs ? "" : "disabled"}> per USB</label>
+    <label class="check"><input type="radio" name="via" value="safari" ${hasDevs ? "" : "checked"}> per Safari</label>
+    <label class="check"><input type="checkbox" name="auto" checked> automatisch erneuern</label></div>
+  <div class="muted small" data-safari-hint hidden>Der Server signiert nur und zeigt einen Installationslink. Den auf dem iPhone in Safari öffnen. Ob iOS Apps vom kostenlosen Konto so annimmt, ist nicht garantiert – einfach ausprobieren. Keine automatische Erneuerung.</div>`;
+
+function bindVia(form) {
+  const sync = () => {
+    const safari = form.via.value === "safari";
+    const other = form.pairing.value === "0";
+    if (other && !safari) { form.querySelector('input[value="safari"]').checked = true; return sync(); }
+    $$('input[name="via"]', form).forEach((r) => { if (r.value !== "safari") r.disabled = other; });
+    form.udid.hidden = !other; form.udid.required = other;
+    form.auto.parentElement.hidden = safari;
+    $("[data-safari-hint]", form).hidden = !safari;
+  };
+  $$('input[name="via"]', form).forEach((r) => (r.onchange = sync));
+  form.pairing.onchange = sync;
+  sync();
+}
+
+function showOta(j) {
+  const url = j && j.status === "fertig" && j.result && j.result.ota_url;
+  if (!url) return;
+  const full = location.origin + url;
+  modal(`<h2>Per Safari installieren</h2>
+    <p>Diesen Link auf dem iPhone in <b>Safari</b> öffnen und „Installieren“ tippen:</p>
+    <p><a class="btn primary" href="${esc(url)}" target="_blank">Installationsseite öffnen</a></p>
+    <div class="row"><input class="mono small" value="${esc(full)}" readonly style="flex:1" onclick="this.select()"><button type="button" class="sm" id="otacopy">Kopieren</button></div>
+    <div class="muted small" style="margin-top:8px">Danach: Einstellungen → Allgemein → VPN &amp; Geräteverwaltung → der Apple-ID vertrauen.</div>
+    <div class="row" style="margin-top:16px"><button value="cancel">Schließen</button></div>`);
+  $("#otacopy").onclick = () => navigator.clipboard?.writeText(full).then(() => toast("Link kopiert"));
+}
+
+async function startAppleInstall(form, source) {
+  const body = { pairing_id: +form.pairing.value, source, via: form.via.value, auto_refresh: form.auto.checked };
+  if (form.pairing.value === "0") body.udid = form.udid.value.trim();
+  const { job } = await api("POST", `/appleid/${form.account.value}/install`, body);
+  const j = await appleJob(job, form.via.value === "safari" ? "Signieren" : "Installieren");
+  showOta(j);
+  return j;
+}
+
 async function appleBuildDialog(b, a) {
-  const [st, pst] = await Promise.all([api("GET", "/appleid"), api("GET", "/pairing")]);
-  const locks = pst.pairings.filter((p) => p.kind === "lockdown");
-  if (!st.accounts.length || !locks.length) {
-    toast(!st.accounts.length ? "Zuerst unter „Apple-ID-Installation“ einen Account anmelden" : "Zuerst unter „Pairing-Dateien“ eine Pairing-Datei erzeugen", true);
-    return;
-  }
+  const st = await api("GET", "/appleid");
+  if (!st.accounts.length) { toast("Zuerst unter „Apple-ID-Installation“ einen Account anmelden", true); return; }
   const form = modal(`<h2>${esc(a.name)} ${esc(b.version)} mit Apple-ID</h2>
     <div class="stack"><label>Account <select name="account">${st.accounts.map((x) => `<option value="${x.id}">${esc(x.email)}</option>`).join("")}</select></label>
-      <label>iPhone <select name="pairing">${locks.map((p) => `<option value="${p.id}">${esc(p.name || p.udid)}</option>`).join("")}</select></label>
-      <div class="row"><label class="check"><input type="radio" name="via" value="wifi" checked> per WLAN</label><label class="check"><input type="radio" name="via" value="usb"> per USB</label>
-        <label class="check"><input type="checkbox" name="auto" checked> automatisch erneuern</label></div>
+      <label>iPhone <select name="pairing">${devOptions(st.devices)}</select></label>
+      <input name="udid" placeholder="UDID des iPhones" hidden class="mono">
+      ${viaRadios(st.devices.length)}
       <div class="muted small">Kostenloses Konto: 7 Tage gültig, höchstens 3 Apps gleichzeitig. Die Bundle-ID bekommt die Team-ID angehängt.</div></div>
-    <div class="row" style="margin-top:16px"><button class="primary">Installieren</button><button value="cancel">Abbrechen</button></div>`,
-    async (f) => {
-      const { job } = await api("POST", `/appleid/${f.get("account")}/install`, { pairing_id: +f.get("pairing"), source: { kind: "build", build_id: b.id }, via: f.get("via"), auto_refresh: f.get("auto") === "on" });
-      setTimeout(() => appleJob(job, "Installieren"), 0);
-    });
+    <div class="row" style="margin-top:16px"><button type="button" class="primary" id="abgo">Installieren</button><button value="cancel">Abbrechen</button></div>`);
+  bindVia(form);
+  $("#abgo", form).onclick = guard(async () => {
+    if (form.pairing.value === "0" && !form.udid.value.trim()) { form.udid.focus(); return; }
+    $("#modal").close();
+    await startAppleInstall(form, { kind: "build", build_id: b.id });
+  });
   return form;
 }
 
 const daysLeft = (iso) => (iso ? Math.round((new Date(iso) - Date.now()) / 864e5 * 10) / 10 : null);
 
 async function renderAppleId() {
-  const [st, pst] = await Promise.all([api("GET", "/appleid"), api("GET", "/pairing")]);
-  const locks = pst.pairings.filter((p) => p.kind === "lockdown");
+  const st = await api("GET", "/appleid");
+  const devs = st.devices;
   view.innerHTML = `<div class="head"><div><h1>Apple-ID-Installation</h1>
       <div class="muted">LiveContainer + SideStore oder eigene Apps mit einer (Zweit-)Apple-ID signieren und per WLAN aufs iPhone bringen – wie iloader, nur vom Server. Kostenloses Konto: 7 Tage gültig, höchstens 3 Apps, der Server erneuert automatisch.</div></div></div>
     ${!st.available ? '<div class="panel"><span class="badge err">ipas-sideload fehlt</span> Bitte Docker-Image aktualisieren.</div>' : ""}
@@ -762,25 +808,25 @@ async function renderAppleId() {
 
     <div class="panel stack"><h2>Installieren</h2>
       ${!st.accounts.length ? '<div class="muted small">Zuerst oben einen Apple-Account anmelden.</div>'
-        : !locks.length ? '<div class="muted small">Für dieses iPhone fehlt noch die Pairing-Datei. Unter <a href="#/pairing">Pairing-Dateien</a> einmal per USB erzeugen.</div>'
         : `<form class="stack" id="iform">
         <div class="row"><label>Account <select name="account">${st.accounts.map((a) => `<option value="${a.id}">${esc(a.email)}</option>`).join("")}</select></label>
-          <label>iPhone <select name="pairing">${locks.map((p) => `<option value="${p.id}">${esc(p.name || p.udid)}${p.ios ? " (iOS " + esc(p.ios) + ")" : ""}</option>`).join("")}</select></label></div>
+          <label>iPhone <select name="pairing">${devOptions(devs)}</select></label>
+          <input name="udid" placeholder="UDID des iPhones" hidden class="mono" style="width:300px"></div>
         <div class="row"><label>App <select name="kind"><option value="lc-sidestore">LiveContainer + SideStore</option><option value="sidestore">SideStore</option><option value="url">Andere IPA (Link)</option></select></label>
           <label>Version <select name="channel"><option value="stable">Stable</option><option value="nightly">Nightly</option></select></label>
           <input name="url" type="url" placeholder="https://…/App.ipa" hidden style="width:280px"></div>
-        <div class="row"><label class="check"><input type="radio" name="via" value="wifi" checked> per WLAN</label><label class="check"><input type="radio" name="via" value="usb"> per USB</label>
-          <label class="check"><input type="checkbox" name="auto" checked> automatisch erneuern</label></div>
+        ${viaRadios(devs.length)}
         <div><button class="primary">Installieren</button></div></form>`}
       <div class="muted small">Eigene Apps aus der Bibliothek: auf der App-Seite „Mit Apple-ID installieren“.</div></div>
 
     <div class="panel"><h2>Installiert</h2>
       ${st.sideloads.length ? `<table><tbody>${st.sideloads.map((x) => { const d = daysLeft(x.expires_at); return `<tr data-sid="${x.id}">
-          <td><b>${esc(x.app_name || x.bundle_id)}</b> <span class="badge">${x.via === "usb" ? "USB" : "WLAN"}</span>
+          <td><b>${esc(x.app_name || x.bundle_id)}</b> <span class="badge">${{ usb: "USB", wifi: "WLAN", safari: "Safari" }[x.via] || x.via}</span>
+            ${x.ota_url ? `<a class="btn sm" href="${esc(x.ota_url)}" target="_blank">Installationsseite</a>` : ""}
             <div class="muted small">${esc(x.device || x.udid)} · ${esc(x.email)} · ${d == null ? "" : d > 0 ? `läuft noch ${String(d).replace(".", ",")} Tage` : '<span class="badge err">abgelaufen</span>'}</div>
             ${x.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(x.last_error)}</div>` : ""}</td>
-          <td class="row" style="justify-content:flex-end"><label class="check small"><input type="checkbox" data-auto ${x.auto_refresh ? "checked" : ""}> automatisch</label>
-            <button class="sm primary" data-refresh>Jetzt erneuern</button><button class="sm danger" data-sdel>Entfernen</button></td></tr>`; }).join("")}</tbody></table>`
+          <td class="row" style="justify-content:flex-end">${x.via === "safari" ? "" : `<label class="check small"><input type="checkbox" data-auto ${x.auto_refresh ? "checked" : ""}> automatisch</label>`}
+            <button class="sm primary" data-refresh>${x.via === "safari" ? "Neu signieren" : "Jetzt erneuern"}</button><button class="sm danger" data-sdel>Entfernen</button></td></tr>`; }).join("")}</tbody></table>`
         : '<div class="muted small">Noch nichts installiert.</div>'}</div>`;
 
   $("#aform").onsubmit = guard(async (e) => {
@@ -800,18 +846,19 @@ async function renderAppleId() {
   if (iform) {
     const sync = () => { const url = iform.kind.value === "url"; iform.url.hidden = !url; iform.url.required = url; iform.channel.parentElement.hidden = url; };
     iform.kind.onchange = sync; sync();
+    bindVia(iform);
     iform.onsubmit = guard(async (e) => {
       e.preventDefault();
       const src = iform.kind.value === "url" ? { kind: "url", url: iform.url.value } : { kind: iform.kind.value, channel: iform.channel.value };
-      const { job } = await api("POST", `/appleid/${iform.account.value}/install`, { pairing_id: +iform.pairing.value, source: src, via: iform.via.value, auto_refresh: iform.auto.checked });
-      await appleJob(job, "Installieren");
+      await startAppleInstall(iform, src);
       renderAppleId();
     });
   }
   $$("tr[data-sid]").forEach((tr) => {
     const id = tr.dataset.sid;
-    $("[data-auto]", tr).onchange = guard(async (e) => { await api("PATCH", `/sideloads/${id}`, { auto_refresh: e.target.checked }); });
-    $("[data-refresh]", tr).onclick = guard(async () => { const { job } = await api("POST", `/sideloads/${id}/refresh`, {}); await appleJob(job, "Erneuern"); renderAppleId(); });
+    const auto = $("[data-auto]", tr);
+    if (auto) auto.onchange = guard(async (e) => { await api("PATCH", `/sideloads/${id}`, { auto_refresh: e.target.checked }); });
+    $("[data-refresh]", tr).onclick = guard(async () => { const { job } = await api("POST", `/sideloads/${id}/refresh`, {}); const j = await appleJob(job, "Erneuern"); showOta(j); renderAppleId(); });
     $("[data-sdel]", tr).onclick = guard(async () => { if (!confirm("Aus der Liste entfernen? (Die App bleibt auf dem iPhone, wird aber nicht mehr erneuert.)")) return; await api("DELETE", `/sideloads/${id}`); renderAppleId(); });
   });
 }

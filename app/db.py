@@ -228,6 +228,13 @@ SCHEMA = [
         UNIQUE (account_id, udid, source)
     );
     """,
+    # v9: Apple-ID apps installed via Safari (signed IPA + OTA link)
+    """
+    ALTER TABLE sideloads ADD COLUMN ota_token TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sideloads ADD COLUMN ota_path TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sideloads ADD COLUMN ota_size INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sideloads ADD COLUMN version TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

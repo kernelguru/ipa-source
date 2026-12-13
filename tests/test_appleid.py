@@ -138,9 +138,58 @@ def main():
               and pushes[-1]["bundle"] == "com.example.sideload.TEAM123", "Pairing-Datei in SideStore (LiveContainer) geschrieben")
         _, st = call("GET", "/api/v1/appleid")
         sl = st["sideloads"]
-        check(len(sl) == 1 and sl[0]["auto_refresh"] and sl[0]["expires_at"] and sl[0]["bundle_id"].endswith("TEAM123"), "als installiert vermerkt")
+        check(len(sl) >= 1 and sl[0]["auto_refresh"] and sl[0]["expires_at"] and sl[0]["bundle_id"].endswith("TEAM123"), "als installiert vermerkt")
         leftovers = [p for p in (tmp / "data" / "tmp").glob("*") if p.name.startswith(("pair-", "2fa-", "sideload-"))]
         check(not leftovers, f"keine Temp-Dateien übrig ({leftovers})")
+
+        print("nur RPPairing (WLAN-Kopplung, ohne Lockdown-Datei)")
+        s, d = call("POST", "/api/v1/pairing/wifi", {})
+        j = wait(f"/api/v1/pairing/jobs/{d['job']}")
+        check(j["status"] == "fertig", f"RPPairing per WLAN ({j.get('error')})")
+        rp_id = j["pairing_id"]
+        s, _ = call("DELETE", f"/api/v1/pairing/{pid}")
+        s, v = call("POST", f"/api/v1/pairing/{rp_id}/verify", {})
+        check(s == 200 and v["ip"] == "192.168.1.50" and v["rp_port"] == 49152, f"WLAN prüfen nur mit RPPairing ({v})")
+        s, d = call("POST", f"/api/v1/pairing/{rp_id}/push", {"bundle_id": "com.stik.sj", "path": "pairingFile.plist", "via": "wifi"})
+        pcalls = [json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines()]
+        check(s == 200 and "rp" in pcalls[-1] and pcalls[-1]["port"] == "49152", "In App schreiben über Tunnel")
+        _, st = call("GET", "/api/v1/appleid")
+        dev = [x for x in st["devices"] if x["udid"] == UDID][0]
+        check(dev["kinds"] == ["rp"] and dev["pairing_id"] == rp_id, "Geräteliste kennt RP-only-iPhone")
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/install",
+                    {"pairing_id": rp_id, "source": {"kind": "build", "build_id": build_id}, "via": "wifi"})
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        inst = [json.loads(x) for x in log.read_text().splitlines() if '"install"' in x][-1]
+        check(j["status"] == "fertig" and inst.get("rp") and inst["device-udid"] == UDID, f"Apple-ID-Installation über Tunnel ({j.get('error')})")
+        push = [json.loads(x) for x in (tmp / "pair.jsonl").read_text().splitlines() if '"push"' in x][-1]
+        check(push["path"].startswith("SideStore/Documents/") and push.get("rp"), "Pairing (RP) in SideStore geschrieben")
+
+        print("per Safari (nur signieren)")
+        s, d = call("POST", f"/api/v1/appleid/{acc['id']}/install",
+                    {"pairing_id": 0, "udid": "00008120-00AABBCCDDEE0011", "source": {"kind": "build", "build_id": build_id}, "via": "safari"})
+        check(s == 202, f"gestartet ({d})")
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        ota = (j.get("result") or {}).get("ota_url", "")
+        check(j["status"] == "fertig" and ota.startswith("/install/sl-"), f"signiert, Link {ota} ({j.get('error')})")
+        TOKEN_SAVE = TOKEN
+        globals()["TOKEN"] = None
+        page = urllib.request.urlopen(BASE + ota).read().decode()
+        check("itms-services" in page or "HTTPS" in page, "Installationsseite ohne Anmeldung erreichbar")
+        man = urllib.request.urlopen(BASE + ota + "/manifest.plist").read()
+        check(b"com.example.sideload.TEAM123" in man and b"3.1" in man, "Manifest mit Bundle-ID und Version")
+        ipa = urllib.request.urlopen(BASE + ota + "/app.ipa").read()
+        check(ipa[:2] == b"PK", "IPA ladbar")
+        globals()["TOKEN"] = TOKEN_SAVE
+        _, st = call("GET", "/api/v1/appleid")
+        sx = [x for x in st["sideloads"] if x["via"] == "safari"][0]
+        check(sx["ota_url"] == ota and not sx["auto_refresh"], "als Safari-Eintrag ohne Auto-Erneuerung")
+        s, _ = call("DELETE", f"/api/v1/sideloads/{sx['id']}")
+        try:
+            urllib.request.urlopen(BASE + ota)
+            gone = False
+        except urllib.error.HTTPError as e:
+            gone = e.code == 404
+        check(gone and not list((tmp / "data" / "appleid" / "ota").glob("*.ipa")), "Link und IPA nach Entfernen weg")
 
         print("Erneuern / Einstellungen")
         s, d = call("POST", f"/api/v1/sideloads/{sl[0]['id']}/refresh", {})

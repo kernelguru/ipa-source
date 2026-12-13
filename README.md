@@ -213,6 +213,9 @@ eingebunden sein), einmal koppeln, dann:
   Reynard, StosDebug …). Mit „alle Apps zeigen“ auch beliebige Ziele.
 - **WLAN prüfen / WLAN erneuern**: sucht das iPhone im WLAN, prüft, ob es die Kopplung noch akzeptiert, und
   schreibt die Datei erneut in alle Apps, in die sie schon einmal ging (z. B. nach einer Neuinstallation von StikDebug).
+- **Nur RPPairing reicht:** Prüfen, „In App schreiben“ und die Apple-ID-Installation funktionieren per WLAN
+  auch nur mit einer RPPairing-Datei – der Server baut dann wie Xcode einen verschlüsselten Tunnel zum iPhone
+  auf (iOS 17.4+). Ist zusätzlich eine klassische Pairing-Datei vorhanden, nimmt er diese.
 - **Koppeln über WLAN** ohne Kabel geht nur mit RPPairing ab **iOS 27**. Dabei meldet sich der Server im
   WLAN als koppelbarer Computer (`_remotepairing-pairable-host._tcp`, Name = `PAIRING_HOST_NAME`, Standard
   „ipa-source“). Am iPhone diesen Computer zum Koppeln wählen und die PIN eingeben, die die Weboberfläche
@@ -246,7 +249,10 @@ Entwicklerkonto und installiert sie per WLAN oder USB – wie iloader, nur vom S
 2. Apple-ID und Passwort eintragen, den Zwei-Faktor-Code eingeben. Das Passwort wird verschlüsselt gespeichert,
    damit die Erneuerung ohne dich läuft.
 3. Für das iPhone muss eine Pairing-Datei existieren (Seite **Pairing-Dateien**, einmal per USB).
-4. „LiveContainer + SideStore“ (Stable/Nightly), „SideStore“ oder eine IPA per Link wählen und installieren.
+4. „LiveContainer + SideStore“ (Stable/Nightly), „SideStore“ oder eine IPA per Link wählen und installieren:
+   **per WLAN** (klassische Pairing-Datei oder RPPairing-Tunnel), **per USB** oder **per Safari** – dann signiert
+   der Server nur und zeigt einen Installationslink (`/install/sl-…`, braucht HTTPS; ob iOS Apps vom kostenlosen
+   Konto so annimmt, ist nicht garantiert). Für Safari genügt die UDID, eine Pairing-Datei ist nicht nötig.
    Eigene Apps aus der Bibliothek: auf der App-Seite beim Build **Apple-ID**.
    Bei SideStore schreibt der Server die Pairing-Datei gleich mit hinein.
 

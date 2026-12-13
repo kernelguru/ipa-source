@@ -21,6 +21,8 @@ if cmd == "lockdown":
 elif cmd == "rppair":
     open(f["out"], "wb").write(b"<plist>rp</plist>")
     out(ok=True, via="lockdown", identifier="X")
+elif cmd in ("apps", "push") and "rp" in f and not (f.get("port") and os.path.exists(f["rp"])):
+    out(ok=False, error="rp args incomplete"); sys.exit(1)
 elif cmd == "apps":
     out(ok=True, apps=[{"bundle_id": "com.stik.sj", "name": "StikDebug", "bundle_name": "StikDebug", "version": "2.0", "file_sharing": True},
                        {"bundle_id": "com.example.other", "name": "Other", "bundle_name": "Other", "version": "1", "file_sharing": False}])

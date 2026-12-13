@@ -318,6 +318,95 @@ def _locate(r, services=None):
     return ip, port
 
 
+def _lockdown_or_none(udid):
+    return db.one("SELECT * FROM pairings WHERE udid=? AND kind='lockdown'", udid)
+
+
+def _rp_or_none(udid):
+    return db.one("SELECT * FROM pairings WHERE udid=? AND kind='rp'", udid)
+
+
+def _rpverify(r, ip, port):
+    with _TmpFile(_dec(r["data_enc"])) as rp:
+        run(["rpverify", "--ip", ip, "--port", str(port), "--rp", rp.path,
+             "--host", r["host_name"] or config.PAIRING_HOST_NAME], timeout=20)
+
+
+def rp_endpoint(r, ip=""):
+    """Find the device's _remotepairing._tcp service (IP + port) for an RPPairing file and verify it.
+    Tries the last known address first, then every RemotePairing service seen via mDNS – the
+    pairing file only validates against its own iPhone."""
+    tried, errors = set(), []
+    cands = []
+    if (ip or r["ip"]) and r["rp_port"]:
+        cands.append((ip or r["ip"], r["rp_port"]))
+    services = []
+    try:
+        services = [s for s in discover() if s.get("type") == "remotepairing"]
+    except Exception as e:
+        errors.append(f"mDNS: {e}")
+    want = ip or r["ip"]
+    services.sort(key=lambda s: want not in (s.get("ipv4") or []) + (s.get("addresses") or []))
+    for s in services:
+        a = _pick_ip(s)
+        if a and s.get("port"):
+            cands.append((a, s["port"]))
+    for a, port in cands:
+        if (a, port) in tried:
+            continue
+        tried.add((a, port))
+        try:
+            _rpverify(r, a, port)
+            _update(r["id"], ip=a, rp_port=int(port), verified_at=db.now(), last_error="")
+            return a, int(port)
+        except Exception as e:
+            errors.append(f"{a}:{port}: {e}")
+    msg = "; ".join(errors) or ("iPhone im WLAN nicht gefunden (kein _remotepairing._tcp per mDNS) – entsperrt, "
+                                "gleiches WLAN, Container mit network_mode: host?")
+    _update(r["id"], last_error=msg[:500])
+    raise RuntimeError(msg)
+
+
+def pairing_bundle(udid) -> bytes:
+    """What SideStore/LiveContainer get: lockdown and RPPairing keys merged into one plist
+    (like iloader), or whichever of the two exists."""
+    import plistlib
+    rows = [r for r in (_lockdown_or_none(udid), _rp_or_none(udid)) if r]
+    if not rows:
+        raise LookupError("Keine Pairing-Datei für dieses iPhone")
+    raw = [_dec(r["data_enc"]) for r in rows]
+    if len(raw) == 1:
+        return raw[0]
+    merged = {}
+    try:
+        for data in raw:
+            merged.update(plistlib.loads(data))
+    except Exception:
+        return raw[0]                      # not a plist we can merge: lockdown file as is
+    return plistlib.dumps(merged, fmt=plistlib.FMT_XML)
+
+
+def wifi_conn_args(udid, ip, stack):
+    """Wi-Fi connection args for the helpers: lockdown pairing file if there is one (proven path),
+    otherwise the RPPairing tunnel."""
+    lock = _lockdown_or_none(udid)
+    if lock:
+        ip = ip or lock["ip"]
+        if not ip:
+            ip = verify_wifi(lock["id"])["ip"]
+        tmp = _TmpFile(_dec(lock["data_enc"]))
+        stack.append(tmp)
+        return ["--ip", ip, "--pairing", tmp.path], "lockdown"
+    rp = _rp_or_none(udid)
+    if not rp:
+        raise LookupError("Keine Pairing-Datei für dieses iPhone")
+    ip, port = rp_endpoint(rp, ip)
+    tmp = _TmpFile(_dec(rp["data_enc"]))
+    stack.append(tmp)
+    return ["--ip", ip, "--port", str(port), "--rp", tmp.path,
+            "--host", rp["host_name"] or config.PAIRING_HOST_NAME], "rp"
+
+
 def _lockdown_row(udid):
     r = db.one("SELECT * FROM pairings WHERE udid=? AND kind='lockdown'", udid)
     if not r:
@@ -333,6 +422,9 @@ def _verify_ip(lock, ip):
 def verify_wifi(pid, ip: str = ""):
     """Check that the device accepts the pairing over Wi-Fi; refreshes IP and device info."""
     r = _row(pid)
+    if r["kind"] == "rp" and not _lockdown_or_none(r["udid"]):
+        ip, port = rp_endpoint(r, ip)
+        return {"ok": True, "ip": ip, "rp_port": port, "device": {"DeviceName": r["name"]}}
     lock = r if r["kind"] == "lockdown" else _lockdown_row(r["udid"])
     candidates = [x for x in (ip, r["ip"], lock["ip"]) if x]
     errors = []
@@ -391,13 +483,7 @@ def _via_args(r, via, ip, stack):
     """Connection args for apps/push: USB (udid) or Wi-Fi (ip + lockdown file)."""
     if via == "usb":
         return ["--udid", r["udid"]]
-    lock = r if r["kind"] == "lockdown" else _lockdown_row(r["udid"])
-    ip = ip or lock["ip"] or r["ip"]
-    if not ip:
-        ip = verify_wifi(lock["id"])["ip"]
-    tmp = _TmpFile(_dec(lock["data_enc"]))
-    stack.append(tmp)
-    return ["--ip", ip, "--pairing", tmp.path]
+    return wifi_conn_args(r["udid"], ip, stack)[0]
 
 
 def _known_path(kind, app):
@@ -427,7 +513,7 @@ def apps(pid, via="usb", ip="", show_all=False):
     return out
 
 
-def push(pid, bundle_id: str, path: str, via="usb", ip="", name=""):
+def push(pid, bundle_id: str, path: str, via="usb", ip="", name="", data: bytes = None):
     r = _row(pid)
     path = (path or "").strip().lstrip("/")
     if not path or ".." in path or not PATH_RE.match(path):
@@ -436,7 +522,7 @@ def push(pid, bundle_id: str, path: str, via="usb", ip="", name=""):
         raise ValueError("Ungültige Bundle-ID")
     stack = []
     try:
-        with _TmpFile(_dec(r["data_enc"])) as f:
+        with _TmpFile(data if data is not None else _dec(r["data_enc"])) as f:
             res = run(["push", *_via_args(r, via, ip, stack), "--bundle", bundle_id, "--path", path,
                        "--file", f.path], timeout=40)
     finally:

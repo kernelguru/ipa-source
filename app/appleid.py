@@ -240,6 +240,18 @@ def _account(aid):
     return a
 
 
+def _devices():
+    """One entry per iPhone with a pairing file; pairing_id prefers the lockdown file."""
+    out = {}
+    for p in db.all_("SELECT * FROM pairings ORDER BY kind='lockdown' DESC"):
+        d = out.setdefault(p["udid"], {"udid": p["udid"], "pairing_id": p["id"], "name": p["name"],
+                                       "ios": p["ios"], "kinds": []})
+        d["kinds"].append(p["kind"])
+        d["name"] = d["name"] or p["name"]
+        d["ios"] = d["ios"] or p["ios"]
+    return list(out.values())
+
+
 def status():
     return {
         "available": bool(helper()), "anisette_url": anisette_url(), "anisette_ok": anisette_ok(),
@@ -249,6 +261,7 @@ def status():
             "SELECT s.*, a.email FROM sideloads s JOIN apple_accounts a ON a.id = s.account_id "
             "ORDER BY s.expires_at")],
         "sources": {k: v[0] for k, v in SOURCES.items()},
+        "devices": _devices(),
     }
 
 
@@ -286,7 +299,8 @@ def relogin(aid) -> str:
 
 
 def delete_account(aid):
-    db.execute("DELETE FROM sideloads WHERE account_id=?", aid)
+    for x in db.all_("SELECT id FROM sideloads WHERE account_id=?", aid):
+        delete_sideload(x["id"])
     db.execute("DELETE FROM apple_accounts WHERE id=?", aid)
     shutil.rmtree(config.DATA_DIR / "appleid" / str(int(aid)), ignore_errors=True)
 
@@ -297,7 +311,8 @@ def sideload_public(s):
     return {"id": s["id"], "account_id": s["account_id"], "email": s["email"] if "email" in s.keys() else "",
             "udid": s["udid"], "device": s["device"], "source": src, "app_name": s["app_name"],
             "bundle_id": s["bundle_id"], "via": s["via"], "auto_refresh": bool(s["auto_refresh"]),
-            "installed_at": s["installed_at"], "expires_at": s["expires_at"], "last_error": s["last_error"]}
+            "installed_at": s["installed_at"], "expires_at": s["expires_at"], "last_error": s["last_error"],
+            "version": s["version"], "ota_url": f"/install/{s['ota_token']}" if s["ota_path"] else ""}
 
 
 def _download(jid, url, dest):
@@ -344,24 +359,62 @@ def _expires(days=VALID_DAYS):
     return (datetime.now(timezone.utc) + timedelta(days=days)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _do_install(jid, aid, pairing_id, source, via, auto_refresh):
+OTA_DIR = config.DATA_DIR / "appleid" / "ota"
+
+
+def _ipa_info(path):
+    """CFBundleShortVersionString / CFBundleVersion / CFBundleDisplayName from an IPA."""
+    import plistlib
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            name = next(n for n in z.namelist()
+                        if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))
+            info = plistlib.loads(z.read(name))
+            return {"version": str(info.get("CFBundleShortVersionString", "")),
+                    "build": str(info.get("CFBundleVersion", "")),
+                    "name": str(info.get("CFBundleDisplayName") or info.get("CFBundleName") or "")}
+    except Exception:
+        return {"version": "", "build": "", "name": ""}
+
+
+def _device_for(udid):
+    r = db.one("SELECT name FROM pairings WHERE udid=? AND name != '' LIMIT 1", udid)
+    return r["name"] if r else "iPhone"
+
+
+def _do_install(jid, aid, udid, source, via, auto_refresh):
     a = _account(aid)
-    lock = pairing._row(pairing_id)
-    if lock["kind"] != "lockdown":
-        lock = pairing._lockdown_row(lock["udid"])
     stack = []
     tmp = config.TMP_DIR / f"sideload-{uuid.uuid4().hex}.ipa"
+    ota = {}
     try:
         ipa, name = _resolve_ipa(jid, source, str(tmp))
-        lockfile = _TmpFile(_dec(lock["data_enc"]))
-        stack.append(lockfile)
-        if via == "usb":
-            conn = ["--udid", lock["udid"]]
+        try:
+            bundle = pairing.pairing_bundle(udid)
+            pf = _TmpFile(bundle)
+            stack.append(pf)
+            embed = ["--embed-pairing", pf.path]
+        except LookupError:
+            bundle, embed = None, []
+        device = ["--device-udid", udid, "--device-name", _device_for(udid)]
+        if via == "safari":
+            OTA_DIR.mkdir(parents=True, exist_ok=True)
+            token = "sl-" + uuid.uuid4().hex
+            out = OTA_DIR / f"{token}.ipa"
+            res = _run(jid, a, ["sign", "--ipa", ipa, "--out", str(out), *device, *embed], timeout=3600)
+            ota = {"ota_token": token, "ota_path": out.name, "ota_size": out.stat().st_size,
+                   "version": _ipa_info(out)["version"]}
         else:
-            _event(jid, {"event": "progress", "message": "Suche iPhone im WLAN"})
-            ip = pairing.verify_wifi(lock["id"])["ip"]
-            conn = ["--ip", ip, "--pairing", lockfile.path]
-        res = _run(jid, a, ["install", "--ipa", ipa, *conn, "--embed-pairing", lockfile.path], timeout=3600)
+            if via == "usb":
+                conn = ["--udid", udid]
+            else:
+                _event(jid, {"event": "progress", "message": "Suche iPhone im WLAN"})
+                conn, kind = pairing.wifi_conn_args(udid, "", stack)
+                if kind == "rp":
+                    conn += device
+            res = _run(jid, a, ["install", "--ipa", ipa, *conn, *embed], timeout=3600)
+            ota = {"version": _ipa_info(ipa)["version"]}
     finally:
         for t in stack:
             t.__exit__()
@@ -369,38 +422,76 @@ def _do_install(jid, aid, pairing_id, source, via, auto_refresh):
 
     special = res.get("special") or ""
     target = PAIRING_TARGET.get(special)
-    if target and res.get("bundle_id"):
+    if target and res.get("bundle_id") and bundle and via != "safari":
         _event(jid, {"event": "progress", "message": "Schreibe Pairing-Datei in SideStore"})
+        prow = db.one("SELECT id FROM pairings WHERE udid=? ORDER BY kind='lockdown' DESC LIMIT 1", udid)
         try:
-            pairing.push(lock["id"], res["bundle_id"], target, via=via, name=name)
+            pairing.push(prow["id"], res["bundle_id"], target, via=via, name=name, data=bundle)
         except Exception as e:
             _jobs[jid]["log"].append(f"Pairing-Datei nicht geschrieben: {e} – SideStore fragt dann beim Start danach")
 
     src = json.dumps(source, sort_keys=True)
+    old = db.one("SELECT ota_path FROM sideloads WHERE account_id=? AND udid=? AND source=?", aid, udid, src)
     with db.tx() as c:
         c.execute(
             "INSERT INTO sideloads(account_id, udid, device, source, app_name, bundle_id, via, auto_refresh, "
-            "installed_at, expires_at, last_error) VALUES (?,?,?,?,?,?,?,?,?,?, '') "
+            "installed_at, expires_at, last_error, ota_token, ota_path, ota_size, version) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?, '', ?,?,?,?) "
             "ON CONFLICT(account_id, udid, source) DO UPDATE SET device=excluded.device, app_name=excluded.app_name, "
             "bundle_id=excluded.bundle_id, via=excluded.via, auto_refresh=excluded.auto_refresh, "
-            "installed_at=excluded.installed_at, expires_at=excluded.expires_at, last_error=''",
-            (aid, res.get("udid") or lock["udid"], res.get("device", ""), src, name, res.get("bundle_id", ""),
-             via, int(bool(auto_refresh)), db.now(), _expires()))
+            "installed_at=excluded.installed_at, expires_at=excluded.expires_at, last_error='', "
+            "ota_token=excluded.ota_token, ota_path=excluded.ota_path, ota_size=excluded.ota_size, "
+            "version=excluded.version",
+            (aid, res.get("udid") or udid, res.get("device") or _device_for(udid), src, name,
+             res.get("bundle_id", ""), via, int(bool(auto_refresh)) if via != "safari" else 0, db.now(), _expires(),
+             ota.get("ota_token", ""), ota.get("ota_path", ""), ota.get("ota_size", 0), ota.get("version", "")))
+    if old and old["ota_path"] and old["ota_path"] != ota.get("ota_path"):
+        (OTA_DIR / old["ota_path"]).unlink(missing_ok=True)
     db.execute("UPDATE apple_accounts SET team_id=?, team_name=?, last_login=?, last_error='' WHERE id=?",
                res.get("team_id", ""), res.get("team") or "", db.now(), aid)
-    db.log_event("info", f"{name} mit Apple-ID {a['email']} auf {res.get('device') or lock['udid']} installiert")
-    return {"bundle_id": res.get("bundle_id"), "special": special, "app_name": name}
+    how = "zum Installieren per Safari signiert" if via == "safari" else "installiert"
+    db.log_event("info", f"{name} mit Apple-ID {a['email']} für {res.get('device') or udid} {how}")
+    return {"bundle_id": res.get("bundle_id"), "special": special, "app_name": name,
+            "ota_url": f"/install/{ota['ota_token']}" if ota.get("ota_token") else ""}
 
 
-def start_install(aid, pairing_id, source: dict, via="wifi", auto_refresh=True) -> str:
+def start_install(aid, pairing_id, source: dict, via="wifi", auto_refresh=True, udid="") -> str:
     _account(aid)
-    pairing._row(pairing_id)
-    if via not in ("usb", "wifi"):
-        raise ValueError("via muss usb oder wifi sein")
+    if pairing_id:
+        udid = pairing._row(pairing_id)["udid"]
+    udid = (udid or "").strip()
+    if not re.fullmatch(r"[0-9A-Fa-f-]{24,40}", udid):
+        raise ValueError("iPhone wählen (oder bei „per Safari“ die UDID angeben)")
+    if via not in ("usb", "wifi", "safari"):
+        raise ValueError("via muss usb, wifi oder safari sein")
+    if via != "safari" and not db.one("SELECT 1 FROM pairings WHERE udid=?", udid):
+        raise LookupError("Keine Pairing-Datei für dieses iPhone – unter „Pairing-Dateien“ erzeugen")
     if source.get("kind") not in (*SOURCES, "build", "url"):
         raise ValueError("Unbekannte Quelle")
     source = {k: v for k, v in source.items() if k in ("kind", "channel", "build_id", "url")}
-    return _spawn(_job("install", account_id=aid), _do_install, aid, int(pairing_id), source, via, auto_refresh)
+    return _spawn(_job("install", account_id=aid), _do_install, aid, udid, source, via, auto_refresh)
+
+
+def ota_entry(token):
+    """Sideload signed for Safari installation, by its token ('sl-…'), or None."""
+    if not token.startswith("sl-"):
+        return None
+    s = db.one("SELECT * FROM sideloads WHERE ota_token=?", token)
+    if not s or not s["ota_path"] or not (OTA_DIR / s["ota_path"]).exists():
+        return None
+    return s
+
+
+def ota_manifest(s, base):
+    import plistlib
+    page = f"{base}/install/{s['ota_token']}"
+    return plistlib.dumps({"items": [{
+        "assets": [{"kind": "software-package", "url": f"{page}/app.ipa"},
+                   {"kind": "display-image", "url": f"{page}/icon.png"},
+                   {"kind": "full-size-image", "url": f"{page}/icon.png"}],
+        "metadata": {"bundle-identifier": s["bundle_id"], "bundle-version": s["version"] or "1.0",
+                     "kind": "software", "title": s["app_name"]},
+    }]})
 
 
 def set_auto_refresh(sid, on: bool):
@@ -408,6 +499,9 @@ def set_auto_refresh(sid, on: bool):
 
 
 def delete_sideload(sid):
+    s = db.one("SELECT ota_path FROM sideloads WHERE id=?", sid)
+    if s and s["ota_path"]:
+        (OTA_DIR / s["ota_path"]).unlink(missing_ok=True)
     db.execute("DELETE FROM sideloads WHERE id=?", sid)
 
 
@@ -415,16 +509,14 @@ def refresh_now(sid) -> str:
     s = db.one("SELECT * FROM sideloads WHERE id=?", sid)
     if not s:
         raise LookupError("Eintrag unbekannt")
-    lock = db.one("SELECT id FROM pairings WHERE udid=? AND kind='lockdown'", s["udid"])
-    if not lock:
-        raise LookupError("Keine Pairing-Datei für dieses iPhone – einmal per USB erzeugen")
-    return start_install(s["account_id"], lock["id"], jloads(s["source"], {}), s["via"], bool(s["auto_refresh"]))
+    return start_install(s["account_id"], 0, jloads(s["source"], {}), s["via"], bool(s["auto_refresh"]),
+                         udid=s["udid"])
 
 
 # ------------------------------------------------------------ scheduler
 def _due():
     limit = (datetime.now(timezone.utc) + REFRESH_BEFORE).isoformat().replace("+00:00", "Z")
-    return db.all_("SELECT * FROM sideloads WHERE auto_refresh=1 AND (expires_at IS NULL OR expires_at < ?)", limit)
+    return db.all_("SELECT * FROM sideloads WHERE auto_refresh=1 AND via != 'safari' AND (expires_at IS NULL OR expires_at < ?)", limit)
 
 
 def _scheduler():

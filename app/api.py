@@ -962,7 +962,7 @@ async def appleid_install(request):
     b = await body(request)
     src = b.get("source") if isinstance(b.get("source"), dict) else {}
     jid = await _pcall(appleid.start_install, request.path_params["id"], int(b.get("pairing_id") or 0), src,
-                       b.get("via") or "wifi", bool(b.get("auto_refresh", True)))
+                       b.get("via") or "wifi", bool(b.get("auto_refresh", True)), str(b.get("udid") or ""))
     return JSONResponse({"job": jid}, status_code=202)
 
 

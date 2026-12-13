@@ -1,5 +1,6 @@
 """ipa-source – self-hosted AltStore/Feather source with web admin, API and WebDAV."""
 import struct
+import urllib.parse
 import zlib
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -121,7 +122,32 @@ def _fmt_size(n: int) -> str:
     return f"{n / 2**30:.2f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB" if n >= 2**20 else f"{max(1, n // 1024)} KB"
 
 
+def _sideload_page(request, s):
+    """Install page for an app signed with a (free) Apple ID for installation via Safari."""
+    import html as _h
+    e = _h.escape
+    base = feed.base_url(request)
+    t = s["ota_token"]
+    https = base.startswith("https://")
+    itms = "itms-services://?action=download-manifest&url=" + urllib.parse.quote(f"{base}/install/{t}/manifest.plist", safe="")
+    body = f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(s['app_name'])} installieren</title>
+<style>body{{font-family:-apple-system,system-ui,sans-serif;max-width:420px;margin:12vh auto;padding:0 20px;text-align:center;color:#111}}
+img{{width:110px;height:110px;border-radius:24px;box-shadow:0 4px 18px rgba(0,0,0,.2)}}
+a.b{{display:block;margin:22px 0 10px;padding:15px;border-radius:14px;background:#5c7aea;color:#fff;text-decoration:none;font-weight:600;font-size:17px}}
+.m{{color:#777;font-size:14px}} @media(prefers-color-scheme:dark){{body{{background:#000;color:#eee}}}}</style></head><body>
+<img src="/install/{e(t)}/icon.png" alt="">
+<h2>{e(s['app_name'])}</h2><div class="m">{('Version ' + e(s['version']) + ' · ') if s['version'] else ''}{_fmt_size(s['ota_size'])}<br>signiert mit kostenloser Apple-ID · gültig 7 Tage</div>
+{f'<a class="b" href="{e(itms)}">Installieren</a>' if https else '<p><b>Installation per Safari braucht HTTPS.</b> Bitte BASE_URL auf https:// setzen.</p>'}
+<div class="m">Danach: Einstellungen → Allgemein → VPN &amp; Geräteverwaltung → der Apple-ID vertrauen.</div>
+<p class="m"><a href="/install/{e(t)}/app.ipa">IPA herunterladen</a></p></body></html>"""
+    return Response(body, media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
 async def install_page(request: Request):
+    sl = appleid.ota_entry(request.path_params["token"])
+    if sl:
+        return _sideload_page(request, sl)
     s = _signed_or_404(request)
     if not s:
         return Response("Link ungültig oder abgelaufen", status_code=404)
@@ -145,6 +171,10 @@ Große Apps brauchen WLAN und etwas Geduld.</div>
 
 
 async def install_manifest(request: Request):
+    sl = appleid.ota_entry(request.path_params["token"])
+    if sl:
+        return Response(appleid.ota_manifest(sl, feed.base_url(request)), media_type="application/xml",
+                        headers={"Cache-Control": "no-store"})
     s = _signed_or_404(request)
     if not s:
         return Response(status_code=404)
@@ -153,6 +183,10 @@ async def install_manifest(request: Request):
 
 
 async def install_ipa(request: Request):
+    sl = appleid.ota_entry(request.path_params["token"])
+    if sl:
+        return FileResponse(appleid.OTA_DIR / sl["ota_path"], media_type="application/octet-stream",
+                            filename=f"{sl['bundle_id'] or 'app'}.ipa")
     s = _signed_or_404(request)
     if not s:
         return Response(status_code=404)
@@ -161,6 +195,8 @@ async def install_ipa(request: Request):
 
 
 async def install_icon(request: Request):
+    if request.path_params["token"].startswith("sl-"):
+        return Response(_default_icon(db.get_setting("feed_tint")), media_type="image/png")
     s = _signed_or_404(request)
     b = db.one("SELECT app_id FROM builds WHERE id = ?", s["build_id"]) if s else None
     a = db.one("SELECT * FROM apps WHERE id = ?", b["app_id"]) if b else None
