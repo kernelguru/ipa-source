@@ -12,11 +12,18 @@
 //
 // Commands:
 //   login   --email E --anisette URL --state DIR --answer-file F
-//   install --email E --anisette URL --state DIR --answer-file F --ipa PATH
-//           (--udid U | --ip IP --pairing FILE) [--embed-pairing FILE]
-//           [--machine NAME] [--register-all]
+//   install --email E --anisette URL --state DIR --answer-file F --ipa PATH CONN
+//           [--embed-pairing FILE] [--machine NAME] [--register-all]
+//           CONN = --udid U                      USB (usbmuxd)
+//                | --ip IP --pairing FILE         Wi-Fi, lockdown pairing file
+//                | --ip IP --port N --rp FILE --host NAME --device-udid U [--device-name N]
+//                                                 Wi-Fi tunnel with an RPPairing file
+//   sign    --email E --anisette URL --state DIR --answer-file F --ipa PATH --out FILE.ipa
+//           --device-udid U [--device-name N]    sign only (for installing via Safari)
 
-use std::{collections::HashMap, io::Write, net::IpAddr, path::PathBuf, str::FromStr, time::Duration};
+mod rptunnel;
+
+use std::{collections::HashMap, io::Write, net::IpAddr, path::{Path, PathBuf}, str::FromStr, time::Duration};
 
 use idevice::{
     pairing_file::PairingFile,
@@ -199,7 +206,16 @@ fn read_bundle_id(app_dir: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
+struct Signed {
+    app: PathBuf,
+    special: Option<String>,
+    team_id: String,
+    team: String,
+    bundle_id: String,
+}
+
+/// Login, register the device, sign. Shared by all install paths and `sign`.
+async fn sign_for(a: &Args, udid: &str, device_name: &str) -> Res<Signed> {
     let ipa = PathBuf::from(a.req("ipa")?);
     let embed = match a.get("embed-pairing") {
         Some(p) => Some(tokio::fs::read(p).await.map_err(err("Pairing-Datei"))?),
@@ -208,9 +224,6 @@ async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
     let machine = a.get("machine").unwrap_or(LABEL).to_string();
     let email = a.req("email")?.to_string();
     let state = PathBuf::from(a.req("state")?);
-
-    progress("Verbinde mit dem iPhone");
-    let info = IdeviceInfo::from_device(provider).await.map_err(err("iPhone nicht erreichbar"))?;
 
     let mut account = login(a).await?;
     let dev = DeveloperSession::from_account(&mut account)
@@ -260,7 +273,7 @@ async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
     progress("Registriere iPhone im Entwicklerkonto");
     sideloader
         .get_dev_session()
-        .ensure_device_registered(&team, &info.name, &info.udid, None)
+        .ensure_device_registered(&team, device_name, udid, None)
         .await
         .map_err(err("Gerät registrieren"))?;
 
@@ -270,33 +283,127 @@ async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
                     "message": "Signiere App"}));
     };
     let (signed, special) = sideloader
-        .sign_app(ipa, Some(team.clone()), true, Some(sign_cb), embed.as_deref(), Some(&info.udid))
+        .sign_app(ipa, Some(team.clone()), true, Some(sign_cb), embed.as_deref(), Some(&udid.to_string()))
         .await
         .map_err(|e| format!("Signieren fehlgeschlagen: {e}"))?;
     let bundle_id = read_bundle_id(&signed);
+    Ok(Signed {
+        app: signed,
+        special: special.map(|s| s.to_string()),
+        team_id: team.team_id.clone(),
+        team: team.name.clone().unwrap_or_default(),
+        bundle_id,
+    })
+}
 
-    progress("Übertrage aufs iPhone");
-    let last = std::sync::Mutex::new(0u64);
-    isideload::sideload::install::install_app(provider, &signed, |pct| {
+fn install_progress() -> impl Fn(u64) + Send + Sync {
+    let last = std::sync::Mutex::new(u64::MAX);
+    move |pct| {
         let mut l = last.lock().unwrap();
         if pct != *l {
             *l = pct;
             emit(json!({"event": "progress", "phase": "install", "progress": pct,
                         "message": format!("Installiere ({pct} %)")}));
         }
-    })
-    .await
-    .map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
-    let _ = std::fs::remove_dir_all(&signed);
+    }
+}
 
-    Ok(json!({
-        "udid": info.udid, "device": info.name, "bundle_id": bundle_id,
-        "team_id": team.team_id, "team": team.name,
-        "special": special.map(|s| s.to_string()),
-    }))
+fn result(s: &Signed, udid: &str, device: &str) -> Value {
+    json!({
+        "udid": udid, "device": device, "bundle_id": s.bundle_id,
+        "team_id": s.team_id, "team": s.team, "special": s.special,
+    })
+}
+
+async fn do_install<P: IdeviceProvider>(a: &Args, provider: &P) -> Res<Value> {
+    progress("Verbinde mit dem iPhone");
+    let info = IdeviceInfo::from_device(provider).await.map_err(err("iPhone nicht erreichbar"))?;
+    let s = sign_for(a, &info.udid, &info.name).await?;
+    progress("Übertrage aufs iPhone");
+    isideload::sideload::install::install_app(provider, &s.app, install_progress())
+        .await
+        .map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
+    let _ = std::fs::remove_dir_all(&s.app);
+    Ok(result(&s, &info.udid, &info.name))
+}
+
+async fn do_install_rp(a: &Args) -> Res<Value> {
+    let udid = a.req("device-udid")?.to_string();
+    let name = a.get("device-name").unwrap_or("iPhone").to_string();
+    let port: u16 = a.req("port")?.parse().map_err(|_| "invalid --port".to_string())?;
+    let addr = rptunnel::sock(a.req("ip")?, port)?;
+    // check the tunnel before spending a sign run on an unreachable device
+    progress("Baue WLAN-Tunnel auf (RPPairing)");
+    drop(rptunnel::open(addr, a.req("rp")?, a.req("host")?).await?);
+    let s = sign_for(a, &udid, &name).await?;
+    progress("Baue WLAN-Tunnel auf (RPPairing)");
+    let mut t = rptunnel::open(addr, a.req("rp")?, a.req("host")?).await?;
+    progress("Übertrage aufs iPhone");
+    isideload::sideload::install::install_app_rsd(&mut t.handle, &mut t.handshake, &s.app, install_progress())
+        .await
+        .map_err(|e| format!("Installation fehlgeschlagen: {e}"))?;
+    let _ = std::fs::remove_dir_all(&s.app);
+    Ok(result(&s, &udid, &name))
+}
+
+/// Pack a signed .app directory into an IPA (Payload/<name>.app/...), stored without compression.
+fn pack_ipa(app: &Path, out: &Path) -> Res<u64> {
+    use std::io::copy;
+    let file = std::fs::File::create(out).map_err(err("IPA anlegen"))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let base = app.parent().unwrap_or(Path::new("."));
+    let stored = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .large_file(true);
+    let mut stack = vec![app.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rel = dir.strip_prefix(base).map_err(|e| e.to_string())?;
+        zip.add_directory(format!("Payload/{}/", rel.to_string_lossy()), stored.unix_permissions(0o755))
+            .map_err(err("IPA"))?;
+        for entry in std::fs::read_dir(&dir).map_err(err("IPA"))? {
+            let p = entry.map_err(err("IPA"))?.path();
+            let meta = std::fs::symlink_metadata(&p).map_err(err("IPA"))?;
+            let rel = p.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().to_string();
+            if meta.is_dir() {
+                stack.push(p);
+            } else if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&p).map_err(err("IPA"))?;
+                zip.add_symlink(format!("Payload/{rel}"), target.to_string_lossy(), stored)
+                    .map_err(err("IPA"))?;
+            } else {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = meta.permissions().mode() & 0o777;
+                zip.start_file(format!("Payload/{rel}"), stored.unix_permissions(mode))
+                    .map_err(err("IPA"))?;
+                copy(&mut std::fs::File::open(&p).map_err(err("IPA"))?, &mut zip).map_err(err("IPA"))?;
+            }
+        }
+    }
+    zip.finish().map_err(err("IPA"))?;
+    Ok(std::fs::metadata(out).map(|m| m.len()).unwrap_or(0))
+}
+
+async fn cmd_sign(a: &Args) -> Res<Value> {
+    let udid = a.req("device-udid")?.to_string();
+    let name = a.get("device-name").unwrap_or("iPhone").to_string();
+    let out = PathBuf::from(a.req("out")?);
+    let s = sign_for(a, &udid, &name).await?;
+    progress("Packe signierte IPA");
+    let app = s.app.clone();
+    let out2 = out.clone();
+    let size = tokio::task::spawn_blocking(move || pack_ipa(&app, &out2))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = std::fs::remove_dir_all(&s.app);
+    let mut v = result(&s, &udid, &name);
+    v["size"] = json!(size);
+    Ok(v)
 }
 
 async fn cmd_install(a: &Args) -> Res<Value> {
+    if a.get("rp").is_some() {
+        return do_install_rp(a).await;
+    }
     if let Some(udid) = a.get("udid") {
         let addr = UsbmuxdAddr::from_env_var().map_err(err("USBMUXD_SOCKET_ADDRESS"))?;
         let mut mux = addr.connect(0).await.map_err(err("usbmuxd nicht erreichbar"))?;
@@ -329,6 +436,7 @@ async fn main() {
     let result = match args.cmd.as_str() {
         "login" => cmd_login(&args).await,
         "install" => cmd_install(&args).await,
+        "sign" => cmd_sign(&args).await,
         "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
         other => Err(format!("unknown command {other}")),
     };

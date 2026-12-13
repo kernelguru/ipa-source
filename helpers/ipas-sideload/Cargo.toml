@@ -7,7 +7,10 @@ description = "Apple-ID sideloading helper for ipa-source (built on isideload)"
 
 [dependencies]
 isideload = { version = "0.6.0", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
-idevice = { version = "0.1.68", default-features = false, features = ["usbmuxd", "tcp", "ring"] }
+idevice = { version = "0.1.68", default-features = false, features = [
+  "usbmuxd", "tcp", "ring", "remote_pairing", "rsd", "tunnel_tcp_stack", "afc", "installation_proxy",
+] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 rootcause = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }

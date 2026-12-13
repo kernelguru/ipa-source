@@ -8,8 +8,9 @@
 // Commands:
 //   lockdown  --udid U --out FILE [--no-wifi]      USB: lockdown pairing file (+ Wi-Fi debugging)
 //   rppair    --udid U --host NAME --out FILE      USB: RPPairing file (iOS 17.4+)
-//   apps      (--udid U | --ip IP --pairing FILE)  list user apps (bundle id, names)
-//   push      (--udid U | --ip IP --pairing FILE) --bundle ID --path REL --file FILE
+//   apps      CONN                                 list user apps (bundle id, names)
+//   push      CONN --bundle ID --path REL --file FILE
+//             CONN = --udid U | --ip IP --pairing FILE | --ip IP --port N --rp FILE --host NAME (RPPairing tunnel)
 //   verify    --ip IP --pairing FILE               Wi-Fi: check a lockdown pairing file
 //   rpverify  --ip IP --port N --rp FILE --host NAME   Wi-Fi: check an RPPairing file
 //   wifiaccept --name NAME --out FILE [--port N] [--timeout S]
@@ -24,8 +25,10 @@ use std::{
     time::Duration,
 };
 
+mod rptunnel;
+
 use idevice::{
-    IdeviceService, RemoteXpcClient,
+    IdeviceService, RemoteXpcClient, RsdService,
     afc::{AfcClient, opcode::AfcFopenMode},
     core_device_proxy::CoreDeviceProxy,
     house_arrest::HouseArrestClient,
@@ -246,11 +249,24 @@ async fn cmd_rppair(a: &Args) -> Res<Value> {
 
 // ---------------------------------------------------------------- apps / push
 
+async fn rp_tunnel(a: &Args) -> Res<rptunnel::RpTunnel> {
+    let port: u16 = a.req("port")?.parse().map_err(|_| "invalid --port")?;
+    progress("Baue WLAN-Tunnel auf (RPPairing)");
+    rptunnel::open(rptunnel::sock(a.req("ip")?, port)?, a.req("rp")?, a.req("host")?).await
+}
+
 async fn cmd_apps(a: &Args) -> Res<Value> {
-    let provider = provider_from(a).await?;
-    let mut ip = InstallationProxyClient::connect(&*provider)
-        .await
-        .map_err(|e| format!("installation_proxy: {e}"))?;
+    let mut ip = if a.get("rp").is_some() {
+        let mut t = rp_tunnel(a).await?;
+        InstallationProxyClient::connect_rsd(&mut t.handle, &mut t.handshake)
+            .await
+            .map_err(|e| format!("installation_proxy (Tunnel): {e}"))?
+    } else {
+        let provider = provider_from(a).await?;
+        InstallationProxyClient::connect(&*provider)
+            .await
+            .map_err(|e| format!("installation_proxy: {e}"))?
+    };
     let apps = ip.get_apps(Some("User"), None).await.map_err(|e| format!("Lookup: {e}"))?;
     let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(|v| v.as_string()).unwrap_or("").to_string();
     let mut list = Vec::new();
@@ -290,8 +306,11 @@ async fn cmd_push(a: &Args) -> Res<Value> {
     let bundle = a.req("bundle")?.to_string();
     let rel = a.req("path")?.trim_start_matches('/').to_string();
     let bytes = tokio::fs::read(a.req("file")?).await.map_err(|e| format!("read: {e}"))?;
-    let provider = provider_from(a).await?;
     let target = format!("/Documents/{rel}");
+    if a.get("rp").is_some() {
+        return push_rp(a, bundle, target, bytes).await;
+    }
+    let provider = provider_from(a).await?;
 
     progress("Öffne Documents der App (house_arrest)");
     let ha = HouseArrestClient::connect(&*provider).await.map_err(|e| format!("house_arrest: {e}"))?;
@@ -304,6 +323,29 @@ async fn cmd_push(a: &Args) -> Res<Value> {
     };
     progress(&format!("{first} – versuche VendContainer"));
     let ha = HouseArrestClient::connect(&*provider).await.map_err(|e| format!("house_arrest: {e}"))?;
+    let mut afc = ha
+        .vend_container(bundle)
+        .await
+        .map_err(|e| format!("{first}; VendContainer: {e}"))?;
+    afc_write(&mut afc, &target, &bytes).await.map_err(|e| format!("{first}; {e}"))?;
+    Ok(json!({"path": target, "via": "container"}))
+}
+
+const HOUSE_ARREST_SHIM: &str = "com.apple.mobile.house_arrest.shim.remote";
+
+async fn push_rp(a: &Args, bundle: String, target: String, bytes: Vec<u8>) -> Res<Value> {
+    let mut t = rp_tunnel(a).await?;
+    progress("Öffne Documents der App (house_arrest, Tunnel)");
+    let ha = HouseArrestClient::new(t.shim(HOUSE_ARREST_SHIM, LABEL).await?);
+    let first = match ha.vend_documents(bundle.clone()).await {
+        Ok(mut afc) => match afc_write(&mut afc, &target, &bytes).await {
+            Ok(()) => return Ok(json!({"path": target, "via": "documents"})),
+            Err(e) => e,
+        },
+        Err(e) => format!("VendDocuments: {e}"),
+    };
+    progress(&format!("{first} – versuche VendContainer"));
+    let ha = HouseArrestClient::new(t.shim(HOUSE_ARREST_SHIM, LABEL).await?);
     let mut afc = ha
         .vend_container(bundle)
         .await
