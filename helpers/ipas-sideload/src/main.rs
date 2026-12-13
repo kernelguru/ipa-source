@@ -18,6 +18,8 @@
 //                | --ip IP --pairing FILE         Wi-Fi, lockdown pairing file
 //                | --ip IP --port N --rp FILE --host NAME --device-udid U [--device-name N]
 //                                                 Wi-Fi tunnel with an RPPairing file
+//   certs   --email E --anisette URL --state DIR --answer-file F      list development certificates
+//   revoke  … --serial S[,S2]                                         revoke certificates
 //   sign    --email E --anisette URL --state DIR --answer-file F --ipa PATH --out FILE.ipa
 //           --device-udid U [--device-name N]    sign only (for installing via Safari)
 
@@ -34,7 +36,10 @@ use isideload::{
     anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse},
     dev::{
-        certificates::DevelopmentCertificate, developer_session::DeveloperSession, devices::DevicesApi,
+        certificates::{CertificatesApi, DevelopmentCertificate},
+        developer_session::DeveloperSession,
+        device_type::DeveloperDeviceType,
+        devices::DevicesApi,
         teams::TeamsApi,
     },
     sideload::{
@@ -192,6 +197,53 @@ async fn cmd_login(a: &Args) -> Res<Value> {
         .map(|t| json!({"id": t.team_id, "name": t.name, "type": t.r#type}))
         .collect();
     Ok(json!({"name": name.trim(), "teams": teams}))
+}
+
+async fn dev_and_team(a: &Args) -> Res<(DeveloperSession, isideload::dev::teams::DeveloperTeam)> {
+    let mut account = login(a).await?;
+    let mut dev = DeveloperSession::from_account(&mut account)
+        .await
+        .map_err(err("Entwicklerkonto"))?;
+    let team = dev
+        .list_teams()
+        .await
+        .map_err(err("Teams"))?
+        .into_iter()
+        .next()
+        .ok_or("Kein Team im Entwicklerkonto")?;
+    Ok((dev, team))
+}
+
+async fn cmd_certs(a: &Args) -> Res<Value> {
+    let (mut dev, team) = dev_and_team(a).await?;
+    let certs = dev
+        .list_all_development_certs(&team, DeveloperDeviceType::Ios)
+        .await
+        .map_err(err("Zertifikate"))?;
+    let list: Vec<Value> = certs
+        .iter()
+        .map(|c| {
+            json!({
+                "serial": c.serial_number, "name": c.name, "machine_name": c.machine_name,
+                "machine_id": c.machine_id, "status": c.status,
+                "expires": c.expiration_date.map(|d| d.to_xml_format()),
+                "platform": c.certificate_platform,
+            })
+        })
+        .collect();
+    Ok(json!({"certs": list, "team_id": team.team_id}))
+}
+
+async fn cmd_revoke(a: &Args) -> Res<Value> {
+    let serials: Vec<String> = a.req("serial")?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let (mut dev, team) = dev_and_team(a).await?;
+    for s in &serials {
+        progress(&format!("Widerrufe Zertifikat {s}"));
+        dev.revoke_development_cert(&team, s, DeveloperDeviceType::Ios)
+            .await
+            .map_err(|e| format!("Widerrufen von {s} fehlgeschlagen: {e}"))?;
+    }
+    Ok(json!({"revoked": serials}))
 }
 
 fn read_bundle_id(app_dir: &std::path::Path) -> String {
@@ -437,6 +489,8 @@ async fn main() {
         "login" => cmd_login(&args).await,
         "install" => cmd_install(&args).await,
         "sign" => cmd_sign(&args).await,
+        "certs" => cmd_certs(&args).await,
+        "revoke" => cmd_revoke(&args).await,
         "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
         other => Err(format!("unknown command {other}")),
     };
