@@ -30,13 +30,18 @@ def read_ipa(path: Path):
         app_prefix = plist_name.rsplit("/", 1)[0] + "/"
 
         # Collect icon file name prefixes from the plist
+        # (tvOS: CFBundlePrimaryIcon is just an asset name string, icons live in Assets.car)
         prefixes = set()
-        for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
-            files = (
-                info.get(key, {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconFiles", [])
-            )
-            prefixes.update(files)
-        prefixes.update(info.get("CFBundleIconFiles", []))
+        for key in ("CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIcons~tv"):
+            icons = info.get(key)
+            primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
+            if isinstance(primary, dict):
+                files = primary.get("CFBundleIconFiles")
+                prefixes.update(f for f in (files if isinstance(files, list) else []) if isinstance(f, str))
+            elif isinstance(primary, str):
+                prefixes.add(primary)
+        files = info.get("CFBundleIconFiles")
+        prefixes.update(f for f in (files if isinstance(files, list) else []) if isinstance(f, str))
         if not prefixes:
             prefixes = {"AppIcon", "Icon"}
 
@@ -190,6 +195,23 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _icon_name(plist, key):
+    """CFBundleIconName (asset catalog icon) of CFBundleIcons*, tolerant of tvOS's plain string."""
+    icons = plist.get(key)
+    primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
+    if isinstance(primary, dict):
+        return primary.get("CFBundleIconName")
+    return primary if isinstance(primary, str) else None
+
+
+def _dict_at(d, key):
+    """d[key] as a dict, replacing any non-dict value (tvOS uses strings here)."""
+    v = d.get(key)
+    if not isinstance(v, dict):
+        v = d[key] = {}
+    return v
+
+
 class IpaInfo:
     def __init__(self, path: Path):
         plist, icon = read_ipa(path)
@@ -204,10 +226,7 @@ class IpaInfo:
         if not self.bundle_id:
             raise ValueError("IPA hat keine CFBundleIdentifier")
         self.icon_blank = bool(self.icon) and pngutil.is_blank(self.icon)
-        self.asset_icon = any(
-            plist.get(k, {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName")
-            for k in ("CFBundleIcons", "CFBundleIcons~ipad")
-        )
+        self.asset_icon = any(_icon_name(plist, k) for k in ("CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIcons~tv"))
 
 
 # --------------------------------------------------------------------------- #
@@ -229,14 +248,14 @@ def _patch_plist(raw: bytes) -> bytes:
     pl = plistlib.loads(raw)
     fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
     # iPhone
-    icons = pl.setdefault("CFBundleIcons", {})
-    prim = icons.setdefault("CFBundlePrimaryIcon", {})
+    icons = _dict_at(pl, "CFBundleIcons")
+    prim = _dict_at(icons, "CFBundlePrimaryIcon")
     prim.pop("CFBundleIconName", None)          # stop using the asset catalog icon
     prim["CFBundleIconFiles"] = ["AppIcon60x60"]
     prim["UIPrerenderedIcon"] = False
     # iPad
-    ipad = pl.setdefault("CFBundleIcons~ipad", {})
-    iprim = ipad.setdefault("CFBundlePrimaryIcon", {})
+    ipad = _dict_at(pl, "CFBundleIcons~ipad")
+    iprim = _dict_at(ipad, "CFBundlePrimaryIcon")
     iprim.pop("CFBundleIconName", None)
     iprim["CFBundleIconFiles"] = ["AppIcon60x60", "AppIcon76x76", "AppIcon83.5x83.5"]
     # Legacy top-level key some tools still read
