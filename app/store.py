@@ -290,3 +290,25 @@ def backfill_platforms():
         db.log_event("info", f"{a['name']}: {len(tv)} Apple-TV-Build(s) in eigene tvOS-App verschoben")
     db.set_settings({"platforms_backfilled": "1"})
 
+
+
+def backfill_asset_icons():
+    """Once: apps without icon (tvOS, asset-catalog-only iOS apps) get it from Assets.car."""
+    if db.get_setting("asset_icons_checked") == "1":
+        return
+    for a in db.all_("SELECT * FROM apps WHERE has_icon = 0 AND icon_custom = 0 AND icon_url = ''"):
+        b = db.one("SELECT * FROM builds WHERE app_id = ? ORDER BY date DESC LIMIT 1", a["id"])
+        if not b:
+            continue
+        try:
+            _, icon = ipa.read_ipa(build_file(b))
+        except Exception:
+            continue
+        if not icon:
+            continue
+        icon_path(a).parent.mkdir(parents=True, exist_ok=True)
+        icon_path(a).write_bytes(icon)
+        db.execute("UPDATE apps SET has_icon = 1, icon_blank = ?, updated_at = ? WHERE id = ?",
+                   1 if pngutil.is_blank(icon) else 0, db.now(), a["id"])
+        db.log_event("info", f"{a['name']}: Icon aus dem Asset-Katalog übernommen")
+    db.set_settings({"asset_icons_checked": "1"})

@@ -7,7 +7,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from . import pngutil
+from . import carfile, pngutil
 
 
 def log(msg):
@@ -62,6 +62,16 @@ def read_ipa(path: Path):
                 icon = normalize_png(raw)
             except Exception as e:  # icon is optional
                 log(f"  icon conversion failed: {e}")
+        if icon is None and app_prefix + "Assets.car" in names:
+            # no loose PNGs (always the case for tvOS): read the asset catalog
+            asset_names = [p for p in prefixes if p] + [n for n in (
+                _icon_name(info, k) for k in ("CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIcons~tv")) if n]
+            asset_names += ["AppIcon", "App Icon"]
+            try:
+                car = carfile.icon_png(z.read(app_prefix + "Assets.car"), list(dict.fromkeys(asset_names)))
+                icon = normalize_png(car) if car else None
+            except Exception as e:  # icon is optional
+                log(f"  Assets.car icon failed: {e}")
         info["_permissions"] = read_permissions(z, names, app_prefix)
         return info, icon
 

@@ -232,7 +232,13 @@ async def lifespan(app):
         db.log_event("error", f"Icon-Prüfung: {e}")
     sync.start()
     appleid.start()
-    threading.Thread(target=store.backfill_platforms, daemon=True, name="platforms").start()
+    def _backfills():
+        for fn in (store.backfill_platforms, store.backfill_asset_icons):
+            try:
+                fn()
+            except Exception as e:
+                db.log_event("error", f"{fn.__name__}: {e}")
+    threading.Thread(target=_backfills, daemon=True, name="backfill").start()
     db.log_event("info", f"ipa-source {config.VERSION} gestartet, Daten in {config.DATA_DIR}")
     yield
 

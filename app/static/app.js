@@ -140,7 +140,7 @@ async function renderApps() {
     ${tvCount ? `<div class="row" style="margin-bottom:12px">${[["all", "Alle"], ["ios", "iPhone/iPad"], ["tvos", "Apple TV"]].map(([k, l]) => `<button class="sm ${appsFilter === k ? "primary" : ""}" data-pf="${k}">${l}</button>`).join("")}</div>` : ""}
     ${apps.length ? `<div class="grid">${apps.map((a) => `
       <a class="panel app-card" href="#/app/${a.id}">
-        <img class="icon" src="${esc(a.icon || "/default-icon.png")}" alt="">
+        <img class="icon${a.platform === "tvos" ? " tv" : ""}" src="${esc(a.icon || "/default-icon.png")}" alt="">
         <div style="min-width:0">
           <div class="title">${esc(a.name)} ${a.platform === "tvos" ? '<span class="badge">Apple TV</span>' : ""} ${a.visible ? "" : '<span class="badge">versteckt</span>'} ${["missing", "blank"].includes(a.icon_status) ? iconBadge(a) : ""}</div>
           <div class="muted small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(a.bundle_id)}</div>
@@ -155,7 +155,7 @@ async function renderApps() {
 async function renderApp(id) {
   const a = await api("GET", `/apps/${id}`);
   view.innerHTML = `
-    <div class="head"><div class="row"><img class="icon lg" src="${esc(a.icon || "/default-icon.png")}">
+    <div class="head"><div class="row"><img class="icon lg${a.platform === "tvos" ? " tv" : ""}" src="${esc(a.icon || "/default-icon.png")}">
       <div><h1>${esc(a.name)} ${a.platform === "tvos" ? '<span class="badge">Apple TV</span>' : ""}</h1><div class="muted mono small">${esc(a.bundle_id)}</div><div style="margin-top:4px">${iconBadge(a)}</div></div></div>
       <div class="row"><a class="btn ${["missing", "blank"].includes(a.icon_status) ? "primary" : ""}" href="#/icon/${a.id}">Icon gestalten</a>
       <label class="btn">PNG nur für Feed<input type="file" accept="image/png" id="iconfile" hidden></label>
