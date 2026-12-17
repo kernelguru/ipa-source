@@ -594,6 +594,49 @@ def refresh_now(sid) -> str:
                          udid=s["udid"])
 
 
+
+def start_refresh_all(udid: str = "") -> str:
+    """Renew every Apple-ID app (not the Safari ones) one after another – for the iOS shortcut."""
+    rows = db.all_("SELECT * FROM sideloads WHERE via != 'safari'" + (" AND udid=?" if udid else "") +
+                   " ORDER BY expires_at", *([udid] if udid else []))
+    if not rows:
+        raise ValueError("Keine Apps zum Erneuern")
+    if any(j["status"] == "läuft" and j["kind"] in ("install", "refresh-all") for j in _jobs.values()):
+        raise ValueError("Es läuft bereits eine Installation – bitte warten")
+    return _spawn(_job("refresh-all", total=len(rows), done=0, failed=0), _do_refresh_all, [r["id"] for r in rows])
+
+
+def _do_refresh_all(jid, ids):
+    j = _jobs[jid]
+    failed = []
+    for n, sid in enumerate(ids, 1):
+        s = db.one("SELECT * FROM sideloads WHERE id=?", sid)
+        if not s:
+            continue
+        name = s["app_name"] or s["bundle_id"]
+        _event(jid, {"event": "progress", "progress": int((n - 1) * 100 / len(ids)),
+                     "message": f"Erneuere {name} ({n}/{len(ids)})"})
+        try:
+            inner = refresh_now(sid)
+            while _jobs[inner]["status"] == "läuft":
+                if j.get("_cancelled"):
+                    cancel(inner)
+                    raise RuntimeError("abgebrochen")
+                time.sleep(1)
+            if _jobs[inner]["status"] != "fertig":
+                raise RuntimeError(_jobs[inner]["error"] or _jobs[inner]["status"])
+            j["done"] += 1
+        except Exception as e:
+            if j.get("_cancelled"):
+                raise
+            failed.append(f"{name}: {e}")
+            j["failed"] += 1
+            db.execute("UPDATE sideloads SET last_error=? WHERE id=?", str(e)[:500], sid)
+    _event(jid, {"event": "progress", "progress": 100, "message": f"{j['done']} von {len(ids)} erneuert"})
+    if failed:
+        raise RuntimeError(f"{j['done']} von {len(ids)} erneuert – " + "; ".join(failed))
+    return {"refreshed": j["done"]}
+
 # ------------------------------------------------------------ scheduler
 def _due():
     limit = (datetime.now(timezone.utc) + REFRESH_BEFORE).isoformat().replace("+00:00", "Z")

@@ -1,0 +1,88 @@
+name: iOS app
+
+on:
+  push:
+    branches: [main]
+    tags: ["ios-v*"]
+    paths: ["ios-app/**", ".github/workflows/ios-app.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build IPA (unsigned)
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios-app
+    env:
+      PROJECT: IPASource.xcodeproj
+      SCHEME: IPASource
+      APP_NAME: IPASource
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode auswählen
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/ios-v* ]]; then
+            VERSION="${GITHUB_REF_NAME#ios-v}"
+          else
+            VERSION="$(grep -E '^\s+MARKETING_VERSION:' project.yml | head -1 | sed -E 's/.*"(.*)".*/\1/')"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Projekt erzeugen
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec project.yml
+
+      - name: Archiv bauen (ohne Signatur)
+        run: |
+          set -o pipefail
+          FORMATTER=cat
+          command -v xcbeautify >/dev/null && FORMATTER="xcbeautify --renderer github-actions"
+          xcodebuild archive \
+            -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "build/$APP_NAME.xcarchive" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" | $FORMATTER
+
+      - name: Unsignierte IPA packen
+        run: |
+          APP="build/$APP_NAME.xcarchive/Products/Applications/$APP_NAME.app"
+          test -d "$APP" || { echo "::error::$APP nicht gefunden"; exit 1; }
+          test -d "$APP/PlugIns/IPASourceShare.appex" || { echo "::error::Teilen-Erweiterung fehlt"; exit 1; }
+          mkdir -p dist/unsigned/Payload
+          cp -R "$APP" dist/unsigned/Payload/
+          (cd dist/unsigned && zip -qry "../ipa-source-$VERSION-$BUILD_NUMBER-unsigned.ipa" Payload)
+          rm -rf dist/unsigned
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa-source-ios-${{ env.VERSION }}-${{ env.BUILD_NUMBER }}
+          path: ios-app/dist/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/ios-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ios-app/dist/*.ipa
+          generate_release_notes: true

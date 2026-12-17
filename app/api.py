@@ -1037,6 +1037,13 @@ async def sideload_detail(request):
 
 
 @endpoint("full")
+async def sideload_refresh_all(request):
+    """POST {udid?} -> renew all Apple-ID apps (except Safari ones) sequentially; one job."""
+    b = await body(request) if await request.body() else {}
+    return JSONResponse({"job": await _pcall(appleid.start_refresh_all, str(b.get("udid") or ""))}, status_code=202)
+
+
+@endpoint("full")
 async def sideload_refresh(request):
     return JSONResponse({"job": await _pcall(appleid.refresh_now, request.path_params["id"])}, status_code=202)
 
@@ -1209,6 +1216,7 @@ def routes():
         Route(p + "/appleid/{id:int}/install", appleid_install, methods=["POST"]),
         Route(p + "/appleid/{id:int}/certs", appleid_certs, methods=["POST"]),
         Route(p + "/appleid/{id:int}/revoke", appleid_revoke, methods=["POST"]),
+        Route(p + "/sideloads/refresh-all", sideload_refresh_all, methods=["POST"]),
         Route(p + "/sideloads/{id:int}", sideload_detail, methods=["PATCH", "DELETE"]),
         Route(p + "/sideloads/{id:int}/refresh", sideload_refresh, methods=["POST"]),
         Route(p + "/pairing", pairing_status, methods=["GET"]),

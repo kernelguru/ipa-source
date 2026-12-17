@@ -215,6 +215,10 @@ def main():
         j = wait(f"/api/v1/appleid/jobs/{d['job']}")
         _, st = call("GET", "/api/v1/appleid")
         check(j["status"] == "fertig" and len(st["sideloads"]) == 1, "erneuert, kein Doppeleintrag")
+        s, d = call("POST", "/api/v1/sideloads/refresh-all", None)
+        j = wait(f"/api/v1/appleid/jobs/{d['job']}")
+        check(s == 202 and j["status"] == "fertig" and j["done"] == len([x for x in st["sideloads"] if x["via"] != "safari"]),
+              f"alle erneuern (Kurzbefehl) ({j.get('error')})")
         s, _ = call("PATCH", f"/api/v1/sideloads/{sl[0]['id']}", {"auto_refresh": False})
         _, st = call("GET", "/api/v1/appleid")
         check(not st["sideloads"][0]["auto_refresh"], "automatische Erneuerung abschaltbar")

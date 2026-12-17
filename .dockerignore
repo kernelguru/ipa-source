@@ -5,3 +5,4 @@ tests
 __pycache__
 helpers/ipas-pair/target
 helpers/ipas-sideload/target
+ios-app
