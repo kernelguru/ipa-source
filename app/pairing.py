@@ -440,7 +440,13 @@ def verify_wifi(pid, ip: str = ""):
     r = _row(pid)
     if r["kind"] == "rp" and not _lockdown_or_none(r["udid"]):
         ip, port = rp_endpoint(r, ip)
-        return {"ok": True, "ip": ip, "rp_port": port, "device": {"DeviceName": r["name"]}}
+        dev = {"DeviceName": r["name"]}
+        if _is_tmp_udid(r["udid"]) or not r["name"] or not r["ios"]:
+            try:
+                dev = identify_rp(pid, ip, port) or dev
+            except Exception as e:
+                _update(pid, last_error=f"Gerätedaten nicht abrufbar: {e}"[:500])
+        return {"ok": True, "ip": ip, "rp_port": port, "device": dev}
     lock = r if r["kind"] == "lockdown" else _lockdown_row(r["udid"])
     candidates = [x for x in (ip, r["ip"], lock["ip"]) if x]
     errors = []
@@ -623,26 +629,39 @@ def _do_atvpair(jid, ip, port):
     _event(jid, {"event": "progress", "message": "Frage Gerätedaten über den Tunnel ab"})
     for attempt in range(4):
         try:
-            r = _row(pid)
-            tip, tport = rp_endpoint(r, ip)
-            with _TmpFile(_dec(r["data_enc"])) as rp:
-                info = run(["devinfo", "--ip", tip, "--port", str(tport), "--rp", rp.path,
-                            "--host", config.PAIRING_HOST_NAME], timeout=40).get("device") or {}
-            udid = info.get("UniqueDeviceID") or tmp_udid
-            if udid != tmp_udid:
-                old = db.one("SELECT id FROM pairings WHERE udid=? AND kind='rp'", udid)
-                if old:
-                    db.execute("DELETE FROM pairings WHERE id=?", old["id"])
-                db.execute("UPDATE pairings SET udid=? WHERE id=?", udid, pid)
-            upd = {"name": info.get("DeviceName", ""), "ios": info.get("ProductVersion", ""),
-                   "model": info.get("ProductType", "")}
-            _update(pid, **{k: v for k, v in upd.items() if v}, device_class="appletv")
+            identify_rp(pid, ip)
             break
         except Exception as e:
             if attempt == 3:
                 _jobs[jid]["log"].append(f"Gerätedaten nicht abrufbar ({e}) – später „WLAN prüfen“")
             time.sleep(3)
     return pid
+
+
+def _is_tmp_udid(udid) -> bool:
+    return (udid or "").startswith(("appletv-", "wifi-"))
+
+
+def identify_rp(pid, ip: str = "", port: int = 0) -> dict:
+    """Ask a device paired only via RPPairing (Apple TV) for name/UDID/OS through the tunnel and
+    replace a temporary id (appletv-<ip>) with the real UDID."""
+    r = _row(pid)
+    if not port:
+        ip, port = rp_endpoint(r, ip)
+    with _TmpFile(_dec(r["data_enc"])) as rp:
+        info = run(["devinfo", "--ip", ip, "--port", str(port), "--rp", rp.path,
+                    "--host", r["host_name"] or config.PAIRING_HOST_NAME], timeout=40).get("device") or {}
+    old_udid, udid = r["udid"], info.get("UniqueDeviceID") or ""
+    if udid and udid != old_udid:
+        dup = db.one("SELECT id FROM pairings WHERE udid=? AND kind=? AND id<>?", udid, r["kind"], pid)
+        if dup:
+            db.execute("DELETE FROM pairings WHERE id=?", dup["id"])
+        db.execute("UPDATE pairings SET udid=? WHERE id=?", udid, pid)
+        db.execute("UPDATE OR IGNORE sideloads SET udid=? WHERE udid=?", udid, old_udid)
+    upd = {"name": info.get("DeviceName", ""), "ios": info.get("ProductVersion", ""),
+           "model": info.get("ProductType", "")}
+    _update(pid, **{k: v for k, v in upd.items() if v})
+    return info
 
 
 def start_atvpair(ip: str, port: int) -> str:

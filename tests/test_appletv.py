@@ -162,6 +162,14 @@ def main():
         check(p["udid"] == TV_UDID and p["device_class"] == "appletv" and p["name"] == "Wohnzimmer" and p["kind"] == "rp",
               f"UDID und Name über den Tunnel ({p['udid']}, {p['name']})")
         tv_pid = p["id"]
+        dbf = next((tmp / "data").rglob("*.db"))
+        c = sqlite3.connect(dbf)
+        c.execute("UPDATE pairings SET udid='appletv-192.168.1.60', name='', ios='' WHERE id=?", (tv_pid,))
+        c.commit(); c.close()
+        s, d = call("POST", f"/api/v1/pairing/{tv_pid}/verify", {})
+        _, p = call("GET", f"/api/v1/pairing/{tv_pid}")
+        check(s == 200 and p["udid"] == TV_UDID and p["name"] == "Wohnzimmer" and p["ios"] == "26.2",
+              f"„WLAN prüfen“ holt echte UDID nach ({s}, {p['udid']})")
         s, d = call("POST", "/api/v1/pairing/atv", {"ip": "192.168.1.60", "port": 49200})
         j = wait(f"/api/v1/pairing/jobs/{d['job']}", pin="0000")
         check(j["status"] == "fehler" and "PIN" in j["error"], "falsche PIN → Fehler")
