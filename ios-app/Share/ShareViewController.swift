@@ -65,10 +65,11 @@ final class ShareModel: ObservableObject {
 
     private func copyFile(_ p: NSItemProvider) async -> URL? {
         let type = p.registeredTypeIdentifiers.first(where: { $0 == "com.apple.itunes.ipa" }) ?? UTType.data.identifier
+        let suggested = p.suggestedName
         return await withCheckedContinuation { cont in
             _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
                 // Datei gehört dem System nur bis zum Ende dieses Blocks – sofort kopieren
-                cont.resume(returning: url.flatMap { Self.copy($0, name: p.suggestedName) })
+                cont.resume(returning: url.flatMap { Self.copy($0, name: suggested) })
             }
         }
     }
