@@ -246,7 +246,8 @@ def _devices():
     out = {}
     for p in db.all_("SELECT * FROM pairings ORDER BY kind='lockdown' DESC"):
         d = out.setdefault(p["udid"], {"udid": p["udid"], "pairing_id": p["id"], "name": p["name"],
-                                       "ios": p["ios"], "kinds": []})
+                                       "ios": p["ios"], "kinds": [],
+                                       "device_class": p.get("device_class") or pairing.device_class(p["model"])})
         d["kinds"].append(p["kind"])
         d["name"] = d["name"] or p["name"]
         d["ios"] = d["ios"] or p["ios"]
@@ -391,13 +392,18 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
     ota = {}
     try:
         ipa, name = _resolve_ipa(jid, source, str(tmp))
+        tv = is_appletv(udid)
         try:
+            if tv:
+                raise LookupError("no pairing file inside Apple TV apps")
             bundle = pairing.pairing_bundle(udid)
             pf = _TmpFile(bundle)
             stack.append(pf)
             embed = ["--embed-pairing", pf.path]
         except LookupError:
             bundle, embed = None, []
+        if tv:
+            embed = ["--platform", "tvos"]      # register the TV, provision App IDs/profiles for tvOS
         device = ["--device-udid", udid, "--device-name", _device_for(udid)]
         if via == "safari":
             OTA_DIR.mkdir(parents=True, exist_ok=True)
@@ -410,7 +416,7 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
             if via == "usb":
                 conn = ["--udid", udid]
             else:
-                _event(jid, {"event": "progress", "message": "Suche iPhone im WLAN"})
+                _event(jid, {"event": "progress", "message": f"Suche {'Apple TV' if tv else 'iPhone'} im WLAN"})
                 conn, kind = pairing.wifi_conn_args(udid, "", stack)
                 if kind == "rp":
                     conn += device
@@ -465,12 +471,58 @@ def start_install(aid, pairing_id, source: dict, via="wifi", auto_refresh=True, 
         raise ValueError("iPhone wählen (oder bei „per Safari“ die UDID angeben)")
     if via not in ("usb", "wifi", "safari"):
         raise ValueError("via muss usb, wifi oder safari sein")
+    if is_appletv(udid) and via != "wifi":
+        raise ValueError("Aufs Apple TV wird per WLAN installiert")
     if via != "safari" and not db.one("SELECT 1 FROM pairings WHERE udid=?", udid):
         raise LookupError("Keine Pairing-Datei für dieses iPhone – unter „Pairing-Dateien“ erzeugen")
     if source.get("kind") not in (*SOURCES, "build", "url"):
         raise ValueError("Unbekannte Quelle")
     source = {k: v for k, v in source.items() if k in ("kind", "channel", "build_id", "url")}
     return _spawn(_job("install", account_id=aid), _do_install, aid, udid, source, via, auto_refresh)
+
+
+def is_appletv(udid) -> bool:
+    return bool(db.one("SELECT 1 FROM pairings WHERE udid=? AND (device_class='appletv' OR model LIKE 'AppleTV%')", udid))
+
+
+# -------------------------------------- Apple TV with an own certificate
+def _do_cert_install(jid, build_id, cert_id, pairing_id):
+    from . import signing
+    r = pairing._row(pairing_id)
+    b = db.one("SELECT b.*, a.name AS app_name FROM builds b JOIN apps a ON a.id = b.app_id WHERE b.id=?", build_id)
+    _event(jid, {"event": "progress", "message": "Signiere mit Zertifikat (zsign)"})
+    srow = signing.request_sign(build_id, cert_id, options={}, remember=False)
+    while True:
+        srow = db.one("SELECT * FROM signed WHERE id=?", srow["id"])
+        if srow["status"] == "fertig":
+            break
+        if srow["status"] == "fehler":
+            raise RuntimeError(f"Signieren fehlgeschlagen: {srow['error']}")
+        time.sleep(1.5)
+    stack = []
+    try:
+        _event(jid, {"event": "progress", "message": "Suche Apple TV im WLAN"})
+        conn, _kind = pairing.wifi_conn_args(r["udid"], "", stack)
+        pairing.run(["install", *conn, "--ipa", str(config.SIGNED_DIR / srow["path"])], timeout=3600,
+                    on_event=lambda m: _event(jid, m),
+                    on_start=lambda p: _jobs[jid].__setitem__("_proc", p))
+    finally:
+        for t in stack:
+            t.__exit__()
+    db.log_event("info", f"{b['app_name']} {b['version']} mit eigenem Zertifikat auf {r['name'] or r['udid']} installiert")
+    return {"app_name": b["app_name"]}
+
+
+def start_cert_install(build_id, cert_id, pairing_id) -> str:
+    from . import certs
+    b = db.one("SELECT * FROM builds WHERE id=?", int(build_id))
+    c = db.one("SELECT * FROM certs WHERE id=?", int(cert_id))
+    if not b or not c:
+        raise LookupError("Build oder Zertifikat unbekannt")
+    r = pairing._row(int(pairing_id))
+    if "tvos" not in certs.platforms(c) and is_appletv(r["udid"]):
+        raise ValueError("Das Provisioning-Profil dieses Zertifikats gilt nicht für tvOS – ein tvOS-Profil hinzufügen")
+    return _spawn(_job("cert-install"), _do_cert_install, int(build_id), int(cert_id), int(pairing_id))
 
 
 def ota_entry(token):

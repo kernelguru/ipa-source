@@ -235,7 +235,40 @@ SCHEMA = [
     ALTER TABLE sideloads ADD COLUMN ota_size INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE sideloads ADD COLUMN version TEXT NOT NULL DEFAULT '';
     """,
+    # v10: platforms (iOS / tvOS) – apps are unique per (bundle_id, platform)
+    lambda c: _v10_platforms(c),
 ]
+
+
+def _v10_platforms(c):
+    """Rebuild 'apps' with UNIQUE(bundle_id, platform) instead of UNIQUE(bundle_id) (SQLite's
+    documented 12-step table change; foreign keys off so builds are not cascaded away)."""
+    import re as _re
+    sql = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='apps'").fetchone()[0]
+    cols = [r[1] for r in c.execute("PRAGMA table_info(apps)").fetchall()]
+    new = _re.sub(r"CREATE TABLE (IF NOT EXISTS )?\"?apps\"?", "CREATE TABLE apps_new", sql, count=1)
+    new = new.replace("bundle_id TEXT UNIQUE NOT NULL", "bundle_id TEXT NOT NULL")
+    new = new.rstrip().rstrip(")").rstrip() + ",\n    platform TEXT NOT NULL DEFAULT 'ios',\n    UNIQUE (bundle_id, platform)\n)"
+    colist = ", ".join(cols)
+    c.execute("PRAGMA foreign_keys = OFF")
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute(new)
+        c.execute(f"INSERT INTO apps_new ({colist}) SELECT {colist} FROM apps")
+        c.execute("DROP TABLE apps")
+        c.execute("ALTER TABLE apps_new RENAME TO apps")
+        c.execute("ALTER TABLE builds ADD COLUMN platform TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE certs ADD COLUMN platforms TEXT NOT NULL DEFAULT ''")
+        c.execute("ALTER TABLE pairings ADD COLUMN device_class TEXT NOT NULL DEFAULT ''")
+        bad = c.execute("PRAGMA foreign_key_check").fetchall()
+        if bad:
+            raise RuntimeError(f"foreign key check failed after apps rebuild: {bad[:3]}")
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    finally:
+        c.execute("PRAGMA foreign_keys = ON")
 
 
 def now() -> str:
@@ -283,7 +316,10 @@ def init():
             c.execute("PRAGMA journal_mode = WAL")
             ver = c.execute("PRAGMA user_version").fetchone()[0]
             for i, script in enumerate(SCHEMA[ver:], start=ver + 1):
-                c.executescript(script)
+                if callable(script):
+                    script(c)
+                else:
+                    c.executescript(script)
                 c.execute(f"PRAGMA user_version = {i}")
         finally:
             c.close()

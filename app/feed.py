@@ -41,18 +41,26 @@ def visible_versions(app_id):
     return sorted(best.values(), key=lambda b: b["date"], reverse=True)
 
 
-def build_source(request=None, legacy=False):
-    s = db.get_settings()
+FEED_FILES = {("ios", False): "apps.json", ("ios", True): "apps-legacy.json", ("tvos", False): "apps-tvos.json"}
+
+
+def build_source(request=None, legacy=False, platform="ios"):
+    """platform 'ios' → the normal feed (Feather, KravaSign, …); 'tvos' → Apple TV apps only."""
+    s = dict(db.get_settings())
+    if platform == "tvos":
+        s["feed_name"] = f"{s['feed_name']} (Apple TV)"
+        s["feed_identifier"] = f"{s['feed_identifier']}.tvos"
     pub = public_prefix(request)
     tint = hexcolor(s["feed_tint"])
     apps = []
-    for a in db.all_("SELECT * FROM apps WHERE visible = 1 ORDER BY sort_order, name COLLATE NOCASE"):
+    for a in db.all_("SELECT * FROM apps WHERE visible = 1 AND platform = ? "
+                     "ORDER BY sort_order, name COLLATE NOCASE", platform):
         builds = visible_versions(a["id"])
         if not builds:
             continue
         apps.append(_app_entry(a, builds, s, pub, tint, legacy))
 
-    feed_url = f"{pub}/{'apps-legacy.json' if legacy else 'apps.json'}"
+    feed_url = f"{pub}/{FEED_FILES[(platform, legacy)]}"
     icon = s["feed_icon_url"] or (apps[0]["iconURL"] if apps else f"{pub}/default-icon.png")
     website = s["feed_website"] or base_url(request)
     count = len(apps)

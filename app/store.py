@@ -15,12 +15,19 @@ def safe_name(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s).strip("._") or "app"
 
 
-def app_dir(bundle_id: str) -> Path:
-    return config.STORAGE_DIR / safe_name(bundle_id)
+def app_key(app) -> str:
+    """Storage key of an app: bundle ID, plus '@tvos' for Apple TV apps (same ID may exist for iOS)."""
+    if isinstance(app, dict):
+        return app["bundle_id"] + ("@tvos" if app.get("platform") == "tvos" else "")
+    return app
 
 
-def icon_path(bundle_id: str) -> Path:
-    return app_dir(bundle_id) / "icon.png"
+def app_dir(app) -> Path:
+    return config.STORAGE_DIR / safe_name(app_key(app))
+
+
+def icon_path(app) -> Path:
+    return app_dir(app) / "icon.png"
 
 
 def build_file(build) -> Path:
@@ -40,16 +47,17 @@ def find_build(source_id, origin, origin_ref):
 
 
 def get_or_create_app(info: IpaInfo):
-    a = db.one("SELECT * FROM apps WHERE bundle_id = ?", info.bundle_id)
+    platform = getattr(info, "platform", "ios")
+    a = db.one("SELECT * FROM apps WHERE bundle_id = ? AND platform = ?", info.bundle_id, platform)
     if a:
         return a
     ts = db.now()
     db.execute(
-        "INSERT INTO apps(bundle_id, name, developer, created_at, updated_at) VALUES(?,?,?,?,?)",
-        info.bundle_id, info.name, db.get_setting("developer"), ts, ts,
+        "INSERT INTO apps(bundle_id, platform, name, developer, created_at, updated_at) VALUES(?,?,?,?,?,?)",
+        info.bundle_id, platform, info.name, db.get_setting("developer"), ts, ts,
     )
     db.log_event("info", f"Neue App angelegt: {info.name} ({info.bundle_id})")
-    return db.one("SELECT * FROM apps WHERE bundle_id = ?", info.bundle_id)
+    return db.one("SELECT * FROM apps WHERE bundle_id = ? AND platform = ?", info.bundle_id, platform)
 
 
 def import_ipa(src: Path, *, origin: str, origin_ref: str = None, source_id=None,
@@ -85,19 +93,19 @@ def import_ipa(src: Path, *, origin: str, origin_ref: str = None, source_id=None
 
     # Icon: take it from the newest build (unless the user designed one)
     newest = db.one("SELECT MAX(date) AS d FROM builds WHERE app_id = ?", app["id"])["d"]
-    if not app["icon_custom"] and (not newest or date >= newest or not icon_path(info.bundle_id).exists()):
+    if not app["icon_custom"] and (not newest or date >= newest or not icon_path(app).exists()):
         if info.icon:
-            icon_path(info.bundle_id).parent.mkdir(parents=True, exist_ok=True)
-            icon_path(info.bundle_id).write_bytes(info.icon)
+            icon_path(app).parent.mkdir(parents=True, exist_ok=True)
+            icon_path(app).write_bytes(info.icon)
         db.execute("UPDATE apps SET has_icon = ?, icon_blank = ?, updated_at = ? WHERE id = ?",
                    1 if info.icon else 0, 1 if info.icon_blank else 0, db.now(), app["id"])
 
     bid = db.execute(
         """INSERT INTO builds(app_id, source_id, origin, origin_ref, version, build_version, min_os,
-                              size, sha256, date, notes, filename, path, permissions, created_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                              size, sha256, date, notes, filename, path, permissions, created_at, platform)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         app["id"], source_id, origin, origin_ref, info.version, info.build_version, info.min_os,
-        size, sha, date, notes or "", filename, str(rel), json.dumps(info.permissions), db.now(),
+        size, sha, date, notes or "", filename, str(rel), json.dumps(info.permissions), db.now(), info.platform,
     )
     db.log_event("info", f"Import {origin}: {info.name} {info.version} ({info.build_version})")
     if app["auto_inject"] and app["icon_custom"]:
@@ -119,7 +127,7 @@ def delete_app(app_id: int):
     a = db.one("SELECT * FROM apps WHERE id = ?", app_id)
     if not a:
         return False
-    shutil.rmtree(app_dir(a["bundle_id"]), ignore_errors=True)
+    shutil.rmtree(app_dir(a), ignore_errors=True)
     db.execute("DELETE FROM apps WHERE id = ?", app_id)
     return True
 
@@ -139,8 +147,8 @@ def apply_retention(source):
 
 
 # --------------------------------------------------------------- icons --
-def custom_icon_dir(bundle_id: str) -> Path:
-    return app_dir(bundle_id) / "custom-icon"
+def custom_icon_dir(app) -> Path:
+    return app_dir(app) / "custom-icon"
 
 
 def save_custom_icon(app, pngs: dict):
@@ -149,30 +157,30 @@ def save_custom_icon(app, pngs: dict):
         data = pngs.get(px)
         if not data or pngutil.size(data) != (px, px):
             raise ValueError(f"Icon {px}×{px} px fehlt oder hat falsche Größe")
-    d = custom_icon_dir(app["bundle_id"])
+    d = custom_icon_dir(app)
     d.mkdir(parents=True, exist_ok=True)
     for px in ipa.ICON_SIZES:
         (d / f"{px}.png").write_bytes(pngs[px])
-    icon_path(app["bundle_id"]).write_bytes(pngs[1024])
+    icon_path(app).write_bytes(pngs[1024])
     db.execute("UPDATE apps SET icon_custom = 1, has_icon = 1, icon_blank = 0, icon_url = '', updated_at = ? "
                "WHERE id = ?", db.now(), app["id"])
 
 
 def load_custom_icon(app) -> dict:
-    d = custom_icon_dir(app["bundle_id"])
+    d = custom_icon_dir(app)
     return {px: (d / f"{px}.png").read_bytes() for px in ipa.ICON_SIZES if (d / f"{px}.png").exists()}
 
 
 def remove_custom_icon(app):
-    shutil.rmtree(custom_icon_dir(app["bundle_id"]), ignore_errors=True)
-    icon_path(app["bundle_id"]).unlink(missing_ok=True)
+    shutil.rmtree(custom_icon_dir(app), ignore_errors=True)
+    icon_path(app).unlink(missing_ok=True)
     has, blank = 0, 0
     latest = db.one("SELECT * FROM builds WHERE app_id = ? ORDER BY date DESC LIMIT 1", app["id"])
     if latest:
         try:
             info = IpaInfo(build_file(latest))
             if info.icon:
-                icon_path(app["bundle_id"]).write_bytes(info.icon)
+                icon_path(app).write_bytes(info.icon)
                 has, blank = 1, int(info.icon_blank)
         except Exception:
             pass
@@ -183,7 +191,7 @@ def remove_custom_icon(app):
 def recheck_icons():
     """Fill icon_blank for apps imported before blank detection existed."""
     for a in db.all_("SELECT * FROM apps WHERE icon_custom = 0 AND has_icon = 1"):
-        p = icon_path(a["bundle_id"])
+        p = icon_path(a)
         if p.exists():
             blank = int(pngutil.is_blank(p.read_bytes()))
             if blank != a["icon_blank"]:
@@ -237,3 +245,48 @@ def inject_build(build_id: int):
     except Exception as e:
         db.execute("UPDATE builds SET icon_state = ? WHERE id = ?", f"Fehler: {e}"[:300], build_id)
         raise
+
+
+# ------------------------------------------------------- platforms (v10) --
+def _build_platform(b):
+    import plistlib
+    import zipfile
+    try:
+        with zipfile.ZipFile(build_file(b)) as z:
+            name = next(n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))
+            return ipa.detect_platform(plistlib.loads(z.read(name)))
+    except Exception:
+        return "ios"
+
+
+def backfill_platforms():
+    """Once after the v10 migration: detect the platform of existing builds; Apple TV builds
+    that were filed under an iOS app with the same bundle ID get their own tvOS app."""
+    if db.get_setting("platforms_backfilled") == "1":
+        return
+    for b in db.all_("SELECT * FROM builds WHERE platform = ''"):
+        db.execute("UPDATE builds SET platform = ? WHERE id = ?", _build_platform(b), b["id"])
+    for a in db.all_("SELECT * FROM apps WHERE platform = 'ios'"):
+        tv = db.all_("SELECT id FROM builds WHERE app_id = ? AND platform = 'tvos'", a["id"])
+        if not tv:
+            continue
+        ios_left = db.one("SELECT COUNT(*) AS n FROM builds WHERE app_id = ? AND platform != 'tvos'", a["id"])["n"]
+        exists = db.one("SELECT * FROM apps WHERE bundle_id = ? AND platform = 'tvos'", a["bundle_id"])
+        if not ios_left and not exists:
+            # Apple TV only: the app itself becomes a tvOS app, its folder moves along
+            old = app_dir(a)
+            db.execute("UPDATE apps SET platform = 'tvos' WHERE id = ?", a["id"])
+            new = app_dir({**a, "platform": "tvos"})
+            if old.exists() and not new.exists():
+                old.rename(new)
+            continue
+        target = exists
+        if not target:
+            ts = db.now()
+            db.execute("INSERT INTO apps(bundle_id, platform, name, developer, created_at, updated_at) "
+                       "VALUES(?, 'tvos', ?, ?, ?, ?)", a["bundle_id"], a["name"], a["developer"], ts, ts)
+            target = db.one("SELECT * FROM apps WHERE bundle_id = ? AND platform = 'tvos'", a["bundle_id"])
+        db.execute("UPDATE builds SET app_id = ? WHERE app_id = ? AND platform = 'tvos'", target["id"], a["id"])
+        db.log_event("info", f"{a['name']}: {len(tv)} Apple-TV-Build(s) in eigene tvOS-App verschoben")
+    db.set_settings({"platforms_backfilled": "1"})
+

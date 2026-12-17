@@ -225,6 +225,7 @@ async def feed_urls(request):
     return JSONResponse({
         "apps_json": f"{pub}/apps.json",
         "legacy_json": f"{pub}/apps-legacy.json",
+        "tvos_json": f"{pub}/apps-tvos.json",
         "private": db.get_setting("feed_private") == "1",
         "webhook_url": f"{feed.base_url(request)}/api/v1/webhooks/github",
         "webdav_url": f"{feed.base_url(request)}/dav/",
@@ -244,7 +245,7 @@ def _app_json(a, request, with_builds=False):
     builds = db.all_("SELECT * FROM builds WHERE app_id = ? ORDER BY date DESC", a["id"])
     out = {
         **{k: a[k] for k in ("id", "bundle_id", "name", "subtitle", "description", "developer", "tint",
-                             "category", "icon_url", "created_at", "updated_at", "sort_order")},
+                             "category", "icon_url", "created_at", "updated_at", "sort_order", "platform")},
         "visible": bool(a["visible"]),
         "screenshots": jloads(a["screenshots"], []),
         "entitlements": jloads(a["entitlements"], []),
@@ -268,7 +269,7 @@ def _build_json(x, request):
     src = db.one("SELECT repo FROM sources WHERE id = ?", x["source_id"]) if x["source_id"] else None
     return {
         **{k: x[k] for k in ("id", "app_id", "source_id", "origin", "origin_ref", "version", "build_version",
-                             "min_os", "size", "sha256", "date", "notes", "filename", "created_at")},
+                             "min_os", "size", "sha256", "date", "notes", "filename", "created_at", "platform")},
         "visible": bool(x["visible"]),
         "pinned": bool(x["pinned"]),
         "icon_injected": bool(x["icon_injected"]),
@@ -327,8 +328,8 @@ async def app_icon(request):
     data = await request.body()
     if not data.startswith(b"\x89PNG"):
         raise ApiError(400, "invalid", "PNG erwartet")
-    store.app_dir(a["bundle_id"]).mkdir(parents=True, exist_ok=True)
-    store.icon_path(a["bundle_id"]).write_bytes(data)
+    store.app_dir(a).mkdir(parents=True, exist_ok=True)
+    store.icon_path(a).write_bytes(data)
     db.execute("UPDATE apps SET has_icon = 1, icon_blank = 0, icon_url = '', updated_at = ? WHERE id = ?",
                db.now(), aid)
     return JSONResponse(_app_json(db.one("SELECT * FROM apps WHERE id = ?", aid), request))
@@ -880,6 +881,33 @@ async def pairing_job(request):
 
 
 @endpoint("full")
+async def pairing_atv(request):
+    b = await body(request)
+    jid = await _pcall(pairing.start_atvpair, str(b.get("ip") or ""), int(b.get("port") or 0))
+    return JSONResponse({"job": jid}, status_code=202)
+
+
+@endpoint("full")
+async def pairing_job_pin(request):
+    b = await body(request)
+    await _pcall(pairing.submit_pin, request.path_params["jid"], str(b.get("pin") or ""))
+    return JSONResponse({"ok": True})
+
+
+@endpoint("full")
+async def appletv_install(request):
+    """POST {build_id, pairing_id, method: appleid|cert, account_id?, cert_id?, auto_refresh?} -> job"""
+    b = await body(request)
+    build_id, pid = int(b.get("build_id") or 0), int(b.get("pairing_id") or 0)
+    if b.get("method") == "cert":
+        jid = await _pcall(appleid.start_cert_install, build_id, int(b.get("cert_id") or 0), pid)
+    else:
+        jid = await _pcall(appleid.start_install, int(b.get("account_id") or 0), pid,
+                           {"kind": "build", "build_id": build_id}, "wifi", bool(b.get("auto_refresh", True)))
+    return JSONResponse({"job": jid}, status_code=202)
+
+
+@endpoint("full")
 async def pairing_discover(request):
     t = min(max(int(request.query_params.get("timeout", 4)), 1), 15)
     return JSONResponse({"services": await _pcall(pairing.discover, t)})
@@ -1187,6 +1215,9 @@ def routes():
         Route(p + "/pairing/usb", pairing_usb, methods=["POST"]),
         Route(p + "/pairing/wifi", pairing_wifi, methods=["POST"]),
         Route(p + "/pairing/discover", pairing_discover, methods=["GET"]),
+        Route(p + "/pairing/atv", pairing_atv, methods=["POST"]),
+        Route(p + "/pairing/jobs/{jid}/pin", pairing_job_pin, methods=["POST"]),
+        Route(p + "/appletv/install", appletv_install, methods=["POST"]),
         Route(p + "/pairing/jobs/{jid}", pairing_job, methods=["GET", "DELETE"]),
         Route(p + "/pairing/{id:int}", pairing_detail, methods=["GET", "DELETE"]),
         Route(p + "/pairing/{id:int}/file", pairing_file, methods=["GET"]),

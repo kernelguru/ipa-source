@@ -130,28 +130,33 @@ function renderLogin() {
 }
 
 // ----------------------------------------------------------------- apps --
+let appsFilter = "all";
 async function renderApps() {
-  const { apps } = await api("GET", "/apps");
-  view.innerHTML = `<div class="head"><div><h1>Apps</h1><div class="muted">${apps.length} Apps im Feed</div></div>
+  const { apps: all } = await api("GET", "/apps");
+  const tvCount = all.filter((a) => a.platform === "tvos").length;
+  const apps = all.filter((a) => appsFilter === "all" || (a.platform || "ios") === appsFilter);
+  view.innerHTML = `<div class="head"><div><h1>Apps</h1><div class="muted">${all.length - tvCount} iPhone/iPad${tvCount ? ` · ${tvCount} Apple TV` : ""}</div></div>
     <div class="row"><a class="btn" href="#/upload">IPA hochladen</a><button id="syncall" class="primary">Alle Quellen synchronisieren</button></div></div>
+    ${tvCount ? `<div class="row" style="margin-bottom:12px">${[["all", "Alle"], ["ios", "iPhone/iPad"], ["tvos", "Apple TV"]].map(([k, l]) => `<button class="sm ${appsFilter === k ? "primary" : ""}" data-pf="${k}">${l}</button>`).join("")}</div>` : ""}
     ${apps.length ? `<div class="grid">${apps.map((a) => `
       <a class="panel app-card" href="#/app/${a.id}">
         <img class="icon" src="${esc(a.icon || "/default-icon.png")}" alt="">
         <div style="min-width:0">
-          <div class="title">${esc(a.name)} ${a.visible ? "" : '<span class="badge">versteckt</span>'} ${["missing", "blank"].includes(a.icon_status) ? iconBadge(a) : ""}</div>
+          <div class="title">${esc(a.name)} ${a.platform === "tvos" ? '<span class="badge">Apple TV</span>' : ""} ${a.visible ? "" : '<span class="badge">versteckt</span>'} ${["missing", "blank"].includes(a.icon_status) ? iconBadge(a) : ""}</div>
           <div class="muted small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(a.bundle_id)}</div>
           <div class="small">${a.latest ? `${esc(a.latest.version)} (${esc(a.latest.build_version)}) <span class="badge ${a.latest.origin}">${originLabel[a.latest.origin]}</span>` : "keine Builds"}
             <span class="muted">· ${a.build_count} Builds</span></div>
         </div></a>`).join("")}</div>`
       : `<div class="panel center muted" style="min-height:200px">Noch keine Apps. Lege eine <a href="#/sources">GitHub-Quelle</a> an oder <a href="#/upload">lade eine IPA hoch</a>.</div>`}`;
   $("#syncall").onclick = guard(async () => { await api("POST", "/sync"); toast("Sync gestartet"); });
+  $$("[data-pf]").forEach((b) => (b.onclick = () => { appsFilter = b.dataset.pf; renderApps(); }));
 }
 
 async function renderApp(id) {
   const a = await api("GET", `/apps/${id}`);
   view.innerHTML = `
     <div class="head"><div class="row"><img class="icon lg" src="${esc(a.icon || "/default-icon.png")}">
-      <div><h1>${esc(a.name)}</h1><div class="muted mono small">${esc(a.bundle_id)}</div><div style="margin-top:4px">${iconBadge(a)}</div></div></div>
+      <div><h1>${esc(a.name)} ${a.platform === "tvos" ? '<span class="badge">Apple TV</span>' : ""}</h1><div class="muted mono small">${esc(a.bundle_id)}</div><div style="margin-top:4px">${iconBadge(a)}</div></div></div>
       <div class="row"><a class="btn ${["missing", "blank"].includes(a.icon_status) ? "primary" : ""}" href="#/icon/${a.id}">Icon gestalten</a>
       <label class="btn">PNG nur für Feed<input type="file" accept="image/png" id="iconfile" hidden></label>
       <button class="danger" id="delapp">App löschen</button></div></div>
@@ -164,13 +169,13 @@ async function renderApp(id) {
     <div class="panel"><h2>Builds</h2>
       <table><thead><tr><th>Version</th><th>Herkunft</th><th>Datum</th><th>Größe</th><th>Icon</th><th>Im Feed</th><th>Fixiert</th><th></th></tr></thead><tbody>
       ${a.builds.map((b) => `<tr data-id="${b.id}">
-        <td><b>${esc(b.version)}</b> <span class="muted">(${esc(b.build_version)})</span>${b.min_os ? `<div class="muted small">ab iOS ${esc(b.min_os)}</div>` : ""}</td>
+        <td><b>${esc(b.version)}</b> <span class="muted">(${esc(b.build_version)})</span>${b.min_os ? `<div class="muted small">ab ${a.platform === "tvos" ? "tvOS" : "iOS"} ${esc(b.min_os)}</div>` : ""}</td>
         <td><span class="badge ${b.origin}">${originLabel[b.origin]}</span><div class="muted small">${esc(b.repo || "")} ${b.origin === "release" ? esc(b.origin_ref) : ""}</div></td>
         <td class="small">${fmtDate(b.date)}</td><td class="small">${fmtSize(b.size)}</td>
         <td class="small">${b.icon_state ? `<span class="badge ${b.icon_state.startsWith("Fehler") ? "err" : ""}" title="${esc(b.icon_state)}">${esc(b.icon_state.slice(0, 20))}</span>` : b.icon_injected ? '<span class="badge release">eingebaut</span>' : '<span class="muted">–</span>'}</td>
         <td><input type="checkbox" data-f="visible" ${b.visible ? "checked" : ""}></td>
         <td><input type="checkbox" data-f="pinned" ${b.pinned ? "checked" : ""} title="Wird von der Aufbewahrung nicht gelöscht"></td>
-        <td class="row" style="justify-content:flex-end"><button class="sm primary" data-sign>Installieren</button><button class="sm" data-apple title="Mit kostenloser Apple-ID signieren und per WLAN installieren">Apple-ID</button><a class="btn sm" href="${esc(b.download_url)}">Laden</a>
+        <td class="row" style="justify-content:flex-end">${a.platform === "tvos" ? '<button class="sm primary" data-atv>Auf Apple TV</button>' : '<button class="sm primary" data-sign>Installieren</button><button class="sm" data-apple title="Mit kostenloser Apple-ID signieren und per WLAN installieren">Apple-ID</button>'}<a class="btn sm" href="${esc(b.download_url)}">Laden</a>
           <button class="sm" data-notes>Notizen</button><button class="sm danger" data-del>Löschen</button></td></tr>`).join("")}
       </tbody></table></div>
 
@@ -222,8 +227,9 @@ async function renderApp(id) {
     const bid = tr.dataset.id, b = a.builds.find((x) => String(x.id) === bid);
     $$("input[data-f]", tr).forEach((cb) => cb.onchange = guard(async () => { await api("PATCH", `/builds/${bid}`, { [cb.dataset.f]: cb.checked }); toast("Gespeichert"); }));
     $("[data-del]", tr).onclick = guard(async () => { if (!confirm("Build löschen?")) return; await api("DELETE", `/builds/${bid}`); renderApp(id); });
-    $("[data-sign]", tr).onclick = () => signFlow(b, a);
-    $("[data-apple]", tr).onclick = guard(() => appleBuildDialog(b, a));
+    $("[data-sign]", tr)?.addEventListener("click", () => signFlow(b, a));
+    $("[data-apple]", tr)?.addEventListener("click", guard(() => appleBuildDialog(b, a)));
+    $("[data-atv]", tr)?.addEventListener("click", guard(() => appleTvDialog(b, a)));
     $("[data-notes]", tr).onclick = () => modal(`<h2>Release-Notizen</h2><textarea name="notes" style="min-height:180px">${esc(b.notes)}</textarea>
       <div class="row" style="margin-top:12px"><button class="primary">Speichern</button><button value="cancel">Abbrechen</button></div>`,
       async (f) => { await api("PATCH", `/builds/${bid}`, { notes: f.get("notes") }); renderApp(id); });
@@ -483,7 +489,7 @@ async function renderSigning() {
     <div class="panel"><div class="row spread"><h2>Zertifikate</h2><button class="primary sm" id="addcert">Zertifikat hinzufügen</button></div>
       ${list.length ? `<table><thead><tr><th>Name</th><th>Typ</th><th>Gültig bis</th><th>Geräte</th><th></th></tr></thead><tbody>${list.map((c) => `<tr data-id="${c.id}">
         <td><b>${esc(c.name)}</b> ${c.is_default ? '<span class="badge release">Standard</span>' : ""}<div class="muted small">${esc(c.cert_cn)}<br>Team ${esc(c.team_name || c.team_id)} · App-ID <span class="mono">${esc(c.app_id)}</span></div></td>
-        <td class="small">${typeLabel[c.profile_type] || esc(c.profile_type)}</td>
+        <td class="small">${typeLabel[c.profile_type] || esc(c.profile_type)}<div>${(c.platforms || ["ios"]).map((x) => `<span class="badge">${x === "tvos" ? "tvOS" : "iOS"}</span>`).join(" ")}</div></td>
         <td class="small">Zert.: ${fmtDate(c.cert_expires)}<br>Profil: ${fmtDate(c.profile_expires)} ${c.expired ? '<span class="badge err">abgelaufen</span>' : ""}</td>
         <td class="small">${c.profile_type === "enterprise" ? "alle" : c.devices.length}</td>
         <td class="row" style="justify-content:flex-end">${c.wildcard ? "" : `<label class="check small" title="Nur nötig, wenn Apps mit Original-Bundle-ID nicht installieren. Dann ersetzen sich alle Apps dieses Profils gegenseitig."><input type="checkbox" data-adapt ${c.adapt_bundle_id ? "checked" : ""}> Bundle-ID an Profil anpassen</label>`}
@@ -539,15 +545,21 @@ async function pairingJob(jid, title, hint = "") {
   const form = modal(`<h2>${esc(title)}</h2>${hint ? `<div class="muted small" style="margin-bottom:8px">${hint}</div>` : ""}
     <div id="pjpin" hidden style="text-align:center;margin:12px 0"><div class="muted small">PIN am iPhone eingeben</div>
       <div class="mono" style="font-size:2.4em;letter-spacing:.25em;font-weight:600" id="pjpinv"></div></div>
+    <div id="pjin" hidden class="row" style="margin:10px 0"><input name="pin" inputmode="numeric" autocomplete="one-time-code" placeholder="PIN vom Apple TV" style="width:170px"><button type="button" class="primary sm" id="pjsend">Senden</button></div>
     <div id="pjlog" class="small mono" style="white-space:pre-wrap;min-height:60px"></div>
     <div class="row" style="margin-top:16px"><button value="cancel" id="pjclose">Abbrechen</button></div>`);
   let done = false;
+  $("#pjsend", form).onclick = guard(async () => { await api("POST", `/pairing/jobs/${jid}/pin`, { pin: form.pin.value }); form.pin.value = ""; });
+  form.pin.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#pjsend", form).click(); } });
   $("#pjclose", form).addEventListener("click", () => { if (!done) api("DELETE", `/pairing/jobs/${jid}`).catch(() => {}); });
   for (;;) {
     const j = await api("GET", `/pairing/jobs/${jid}`);
     $("#pjlog", form).textContent = j.log.join("\n") + (j.status === "läuft" ? "\n…" : "");
     $("#pjpin", form).hidden = !(j.pin && j.status === "läuft");
     $("#pjpinv", form).textContent = j.pin || "";
+    const wantPin = !!(j.need_pin && j.status === "läuft");
+    if (wantPin && $("#pjin", form).hidden) setTimeout(() => form.pin.focus(), 50);
+    $("#pjin", form).hidden = !wantPin;
     if (j.status !== "läuft") {
       done = true; $("#pjclose", form).textContent = "Schließen";
       if (j.status === "fertig") { toast("Pairing-Datei erstellt"); $("#modal").close(); }
@@ -570,7 +582,7 @@ async function renderPairing() {
 
     <div class="panel"><h2>Gespeicherte Pairing-Dateien</h2>
       ${st.pairings.length ? `<table><tbody>${st.pairings.map((p) => `<tr data-pid="${p.id}">
-          <td><b>${esc(p.name || p.udid)}</b> <span class="badge ${p.kind === "rp" ? "upload" : "release"}">${pairKind[p.kind]}</span>
+          <td><b>${esc(p.name || p.udid)}</b> <span class="badge ${p.kind === "rp" ? "upload" : "release"}">${pairKind[p.kind]}</span>${p.device_class === "appletv" ? ' <span class="badge">Apple TV</span>' : ""}
             <div class="muted small">${p.ios ? "iOS " + esc(p.ios) + " · " : ""}${p.ip ? "WLAN " + esc(p.ip) + " · " : ""}geprüft ${fmtDate(p.verified_at)}${p.kind === "lockdown" ? (p.wifi_debugging ? " · WLAN-Debugging an" : "") : ""}</div>
             ${p.targets.length ? `<div class="muted small">In: ${p.targets.map((t) => esc(t.name || t.bundle_id)).join(", ")}</div>` : ""}
             ${p.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(p.last_error)}</div>` : ""}</td>
@@ -582,6 +594,10 @@ async function renderPairing() {
             <button class="sm danger" data-pdel>Löschen</button></td></tr>`).join("")}</tbody></table>`
         : '<div class="muted small">Noch keine. Oben ein per USB angeschlossenes iPhone wählen.</div>'}
       <div class="muted small" style="margin-top:10px">Die Dateien liegen verschlüsselt auf deinem Server – sie werden für Prüfen/Erneuern per WLAN gebraucht. Wer eine Pairing-Datei hat, kann das iPhone fernsteuern: nicht weitergeben.</div></div>
+
+    <div class="panel stack"><h2>Apple TV koppeln</h2>
+      <div class="muted small">Am Apple TV: Einstellungen → Fernbedienungen und Geräte → Fernbedienungs-App und Geräte (Kopplungsmodus). Dann hier suchen, das Apple TV wählen und die PIN eingeben, die der Fernseher zeigt. Nach einem tvOS-Update ist meist eine neue Kopplung nötig. Braucht <code>network_mode: host</code>.</div>
+      <div class="row"><button class="sm" id="atvdisc">Apple TV suchen</button></div><div id="atvres"></div></div>
 
     <div class="panel stack"><h2>Koppeln über WLAN (iOS 27+)</h2>
       <div class="muted small">Ganz ohne Kabel: Der Server meldet sich im WLAN als Computer „${esc(st.host_name)}“. Am iPhone (entsperrt, gleiches WLAN) die Kopplung mit „${esc(st.host_name)}“ auswählen, dann die PIN eingeben, die hier erscheint.
@@ -607,6 +623,20 @@ async function renderPairing() {
       } finally { renderPairing(); }
     }));
     $("[data-push]", tr).onclick = guard(() => pairingPushDialog(p));
+  });
+  $("#atvdisc").onclick = guard(async () => {
+    $("#atvres").innerHTML = '<div class="muted small">Suche …</div>';
+    const { services } = await api("GET", "/pairing/discover?timeout=6");
+    const tvs = services.filter((x) => x.type === "remotepairing-manual-pairing");
+    $("#atvres").innerHTML = tvs.length ? `<table><tbody>${tvs.map((x, i) => `<tr><td><b>${esc(x.txt?.name || x.host.replace(/\.local\.?$/, ""))}</b><div class="muted small mono">${esc((x.ipv4[0] || x.addresses[0] || "") + ":" + x.port)}</div></td>
+        <td style="text-align:right"><button class="sm primary" data-atv="${i}">Koppeln</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="muted small">Kein Apple TV im Kopplungsmodus gefunden. Ist der Bildschirm „Fernbedienungs-App und Geräte“ am Apple TV offen?${services.length ? "" : " (Ohne network_mode: host sieht der Container kein mDNS.)"}</div>`;
+    $$("[data-atv]", $("#atvres")).forEach((b) => b.addEventListener("click", guard(async () => {
+      const x = tvs[+b.dataset.atv];
+      const { job } = await api("POST", "/pairing/atv", { ip: x.ipv4[0] || x.addresses[0], port: x.port });
+      const j = await pairingJob(job, "Apple TV koppeln", "Die PIN erscheint gleich auf dem Fernseher.");
+      if (j.status === "fertig") renderPairing();
+    })));
   });
   $("#pwstart").onclick = guard(async () => {
     const { job } = await api("POST", "/pairing/wifi", {});
@@ -728,7 +758,7 @@ async function appleJob(jid, title) {
 }
 
 const devOptions = (devs) =>
-  devs.map((d) => `<option value="${d.pairing_id}" data-udid="${esc(d.udid)}">${esc(d.name || d.udid)}${d.ios ? " (iOS " + esc(d.ios) + ")" : ""}${d.kinds.includes("lockdown") ? "" : " · RPPairing"}</option>`).join("")
+  devs.map((d) => `<option value="${d.pairing_id}" data-udid="${esc(d.udid)}">${esc(d.name || d.udid)}${d.ios ? " (iOS " + esc(d.ios) + ")" : ""}${d.device_class === "appletv" ? " · Apple TV" : d.kinds.includes("lockdown") ? "" : " · RPPairing"}</option>`).join("")
   + '<option value="0">Anderes iPhone (nur Safari, UDID eingeben)</option>';
 
 const viaRadios = (hasDevs) => `<div class="row">
@@ -797,6 +827,33 @@ async function appleCerts(aid) {
     const { job: rj } = await api("POST", `/appleid/${aid}/revoke`, { serials: chosen.map((c) => c.serial) });
     const r = await appleJob(rj, "Widerrufen");
     if (r.status === "fertig") toast("Widerrufen – jetzt erneut installieren");
+  });
+}
+
+async function appleTvDialog(b, a) {
+  const [st, cs] = await Promise.all([api("GET", "/appleid"), api("GET", "/certs")]);
+  const tvs = st.devices.filter((d) => d.device_class === "appletv");
+  if (!tvs.length) { toast("Zuerst unter „Pairing-Dateien“ ein Apple TV koppeln", true); return; }
+  const tvCerts = cs.certs.filter((c) => (c.platforms || []).includes("tvos") && !c.expired);
+  const form = modal(`<h2>${esc(a.name)} ${esc(b.version)} auf Apple TV</h2>
+    <div class="stack">
+      <label>Apple TV <select name="pairing">${tvs.map((d) => `<option value="${d.pairing_id}">${esc(d.name || d.udid)}${d.ios ? " (tvOS " + esc(d.ios) + ")" : ""}</option>`).join("")}</select></label>
+      <div class="row"><label class="check"><input type="radio" name="method" value="appleid" ${st.accounts.length ? "checked" : "disabled"}> mit Apple-ID</label>
+        <label class="check"><input type="radio" name="method" value="cert" ${tvCerts.length ? (st.accounts.length ? "" : "checked") : "disabled"}> mit eigenem Zertifikat</label></div>
+      <label data-m="appleid">Account <select name="account">${st.accounts.map((x) => `<option value="${x.id}">${esc(x.email)}</option>`).join("")}</select></label>
+      <label class="check" data-m="appleid"><input type="checkbox" name="auto" checked> automatisch erneuern (7 Tage)</label>
+      <label data-m="cert" hidden>Zertifikat <select name="cert">${tvCerts.map((c) => `<option value="${c.id}">${esc(c.name)} · ${esc(c.profile_name)}</option>`).join("")}</select></label>
+      <div class="muted small">${!st.accounts.length && !tvCerts.length ? '<span class="badge err">Fehlt</span> Weder Apple-ID noch Zertifikat mit tvOS-Profil vorhanden.' :
+        "Apple-ID: kostenloses Konto, höchstens 3 Apps gleichzeitig (zusammen mit dem iPhone). Zertifikat: braucht ein tvOS-Provisioning-Profil."}</div></div>
+    <div class="row" style="margin-top:16px"><button type="button" class="primary" id="tvgo" ${!st.accounts.length && !tvCerts.length ? "disabled" : ""}>Installieren</button><button value="cancel">Abbrechen</button></div>`);
+  const sync = () => { const m = form.method.value; $$("[data-m]", form).forEach((el) => (el.hidden = el.dataset.m !== m)); };
+  $$('input[name="method"]', form).forEach((r) => (r.onchange = sync)); sync();
+  $("#tvgo", form).onclick = guard(async () => {
+    const body = { build_id: b.id, pairing_id: +form.pairing.value, method: form.method.value,
+      account_id: +(form.account?.value || 0), cert_id: +(form.cert?.value || 0), auto_refresh: form.auto.checked };
+    $("#modal").close();
+    const { job } = await api("POST", "/appletv/install", body);
+    await appleJob(job, "Auf Apple TV installieren");
   });
 }
 
@@ -1244,6 +1301,7 @@ async function renderFeed() {
     <div class="panel stack"><h2>Source-URLs</h2>
       <div><label>AltStore / SideStore / Feather</label>${copyBox(u.apps_json)}</div>
       <div><label>KravaSign / ESign (Legacy-Format)</label>${copyBox(u.legacy_json)}</div>
+      <div><label>Apple-TV-Apps (tvOS, eigener Feed)</label>${copyBox(u.tvos_json)}</div>
       <div class="row spread"><label class="check"><input type="checkbox" id="priv" ${u.private ? "checked" : ""}> Privater Feed (URL enthält geheimen Schlüssel)</label>
         <button class="sm" id="rotate" ${u.private ? "" : "disabled"}>Schlüssel neu erzeugen</button></div></div>
 

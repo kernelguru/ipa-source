@@ -1,0 +1,4 @@
+#!/bin/sh
+# fake zsign for tests: "signs" in place (does nothing), succeeds
+echo "Signed OK!"
+exit 0

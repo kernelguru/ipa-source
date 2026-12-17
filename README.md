@@ -267,6 +267,23 @@ Zertifikate, die er selbst angelegt hat (Name „ipa-source“), nie das von Sid
 Werkzeug: `helpers/ipas-sideload` (Rust, auf Basis der MIT-lizenzierten Bibliothek
 [isideload](https://github.com/nab138/isideload), die auch iloader verwendet).
 
+## Apple TV (tvOS)
+
+- **Bibliothek:** Beim Import erkennt ipa-source die Plattform (iPhone/iPad oder Apple TV). Apple-TV-Apps
+  bekommen ein eigenes Abzeichen und einen Filter auf der Apps-Seite; dieselbe Bundle-ID darf es je Plattform
+  einmal geben (z. B. Netzvogel und Netzvogel-tvOS).
+- **Feeds:** `apps.json` und `apps-legacy.json` enthalten nur noch iPhone/iPad-Apps (Feather, KravaSign …),
+  Apple-TV-Apps stehen im eigenen Feed `apps-tvos.json` (im Reverse-Proxy ggf. wie `apps.json` freigeben).
+- **Koppeln:** Am Apple TV Einstellungen → Fernbedienungen und Geräte → Fernbedienungs-App und Geräte öffnen,
+  dann auf **Pairing-Dateien → Apple TV koppeln** suchen, wählen und die PIN vom Fernseher eingeben
+  (RPPairing, per WLAN, braucht `network_mode: host`). Nach tvOS-Updates meist neu koppeln.
+- **Installieren:** Auf der App-Seite beim Build **Auf Apple TV**:
+  - *mit Apple-ID* (kostenloses Konto, 7 Tage, automatische Erneuerung; die 3-App-Grenze teilt sich das
+    Apple TV mit dem iPhone) – signiert für tvOS über eine leicht angepasste isideload-Kopie
+    (`helpers/vendor/`), installiert über den WLAN-Tunnel;
+  - *mit eigenem Zertifikat* – braucht ein **tvOS-Provisioning-Profil** (bei den Zertifikaten als „tvOS“
+    markiert), signiert mit zsign, installiert über den WLAN-Tunnel.
+
 ## Upload aus CI
 
 Token mit Scope `upload` erstellen (*Feed & Zugänge*), dann:

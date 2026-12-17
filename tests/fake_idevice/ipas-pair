@@ -36,12 +36,43 @@ elif cmd == "verify":
     if f["ip"] != "192.168.1.50":
         out(ok=False, error="Zeitüberschreitung"); sys.exit(1)
     out(ok=True, device=DEV)
+elif cmd == "atvpair":
+    out(event="progress", message="Verbunden – Apple TV zeigt gleich eine PIN")
+    out(event="pin", message="PIN vom Apple TV eingeben")
+    for _ in range(100):
+        if os.path.exists(f["pin-file"]):
+            pin = open(f["pin-file"]).read().strip()
+            if pin:
+                break
+        time.sleep(0.1)
+    else:
+        out(ok=False, error="keine PIN"); sys.exit(1)
+    if pin != "4711":
+        out(ok=False, error="Kopplung mit dem Apple TV: falsche PIN"); sys.exit(1)
+    open(f["out"], "wb").write(b"<plist>atv-rp</plist>")
+    out(ok=True, identifier="TV")
+elif cmd == "devinfo":
+    if f.get("ip") == "192.168.1.60":
+        out(ok=True, device={"DeviceName": "Wohnzimmer", "ProductVersion": "26.2", "ProductType": "AppleTV14,1",
+                             "UniqueDeviceID": "00008110-000A11B22C33D44E"})
+    else:
+        out(ok=True, device=DEV)
+elif cmd == "install":
+    assert os.path.exists(f["ipa"]), "ipa missing"
+    for pct in (30, 100):
+        out(event="progress", phase="upload", progress=pct, message=f"Übertrage ({pct} %)")
+    out(event="progress", phase="install", progress=100, message="Installiere (100 %)")
+    out(ok=True, installed=True)
 elif cmd == "discover":
     out(ok=True, services=[
         {"type": "apple-mobdev2", "fullname": "aa:bb:cc:dd:ee:ff@fe80::1._apple-mobdev2._tcp.local.", "host": "iPhone.local.",
          "port": 32498, "ipv4": ["192.168.1.50"], "addresses": ["192.168.1.50"], "txt": {}},
         {"type": "remotepairing", "fullname": "x._remotepairing._tcp.local.", "host": "iPhone.local.",
-         "port": 49152, "ipv4": ["192.168.1.50"], "addresses": ["192.168.1.50"], "txt": {}}])
+         "port": 49152, "ipv4": ["192.168.1.50"], "addresses": ["192.168.1.50"], "txt": {}},
+        {"type": "remotepairing-manual-pairing", "fullname": "tv._remotepairing-manual-pairing._tcp.local.",
+         "host": "Wohnzimmer.local.", "port": 49200, "ipv4": ["192.168.1.60"], "addresses": ["192.168.1.60"], "txt": {}},
+        {"type": "remotepairing", "fullname": "tv._remotepairing._tcp.local.", "host": "Wohnzimmer.local.",
+         "port": 49153, "ipv4": ["192.168.1.60"], "addresses": ["192.168.1.60"], "txt": {}}])
 elif cmd == "rpverify":
     out(ok=True, valid=True)
 elif cmd == "wifiaccept":

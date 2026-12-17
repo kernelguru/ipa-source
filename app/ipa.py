@@ -212,6 +212,24 @@ def _dict_at(d, key):
     return v
 
 
+def detect_platform(plist) -> str:
+    """'tvos' for Apple TV apps, else 'ios' (iPhone/iPad)."""
+    sp = plist.get("CFBundleSupportedPlatforms")
+    if isinstance(sp, list) and sp:
+        if any(str(x).lower().startswith("appletv") for x in sp):
+            return "tvos"
+        return "ios"
+    dt = str(plist.get("DTPlatformName") or "").lower()
+    if dt.startswith("appletv"):
+        return "tvos"
+    if dt:
+        return "ios"
+    fam = plist.get("UIDeviceFamily")
+    if isinstance(fam, list) and fam and all(f == 3 for f in fam):
+        return "tvos"
+    return "ios"
+
+
 class IpaInfo:
     def __init__(self, path: Path):
         plist, icon = read_ipa(path)
@@ -227,6 +245,7 @@ class IpaInfo:
             raise ValueError("IPA hat keine CFBundleIdentifier")
         self.icon_blank = bool(self.icon) and pngutil.is_blank(self.icon)
         self.asset_icon = any(_icon_name(plist, k) for k in ("CFBundleIcons", "CFBundleIcons~ipad", "CFBundleIcons~tv"))
+        self.platform = detect_platform(plist)
 
 
 # --------------------------------------------------------------------------- #

@@ -20,7 +20,8 @@ if log:
     with open(log, "a") as fh:
         fh.write(json.dumps({"cmd": cmd, **f, "password": os.environ.get("IPAS_APPLE_PASSWORD"),
                              "tmpdir": os.environ.get("TMPDIR"),
-                             "client_info": os.environ.get("IPAS_CLIENT_INFO")}) + "\n")
+                             "client_info": os.environ.get("IPAS_CLIENT_INFO"),
+                             "platform": f.get("platform")}) + "\n")
 
 def need_2fa():
     state = os.path.join(f["state"], "trusted")
@@ -66,7 +67,7 @@ elif cmd == "sign":
 elif cmd == "install":
     need_2fa()
     assert os.path.exists(f["ipa"]), "ipa missing"
-    assert os.path.exists(f["embed-pairing"]), "pairing missing"
+    assert f.get("platform") == "tvos" or os.path.exists(f["embed-pairing"]), "pairing missing"
     if "rp" in f:
         assert os.path.exists(f["rp"]) and f.get("port") and f.get("device-udid"), "rp args incomplete"
     for p in (10, 50, 100):

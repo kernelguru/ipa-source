@@ -1,5 +1,6 @@
 """ipa-source – self-hosted AltStore/Feather source with web admin, API and WebDAV."""
 import struct
+import threading
 import urllib.parse
 import zlib
 from contextlib import asynccontextmanager
@@ -57,6 +58,12 @@ async def apps_legacy_json(request: Request):
     return _json(await run_in_threadpool(feed.build_source, request, True))
 
 
+async def apps_tvos_json(request: Request):
+    if not _key_ok(request):
+        return Response(status_code=404)
+    return _json(await run_in_threadpool(feed.build_source, request, False, "tvos"))
+
+
 async def download(request: Request):
     if not _key_ok(request):
         return Response(status_code=404)
@@ -73,9 +80,9 @@ async def icon(request: Request):
     if not _key_ok(request):
         return Response(status_code=404)
     a = db.one("SELECT * FROM apps WHERE id = ?", int(request.path_params["id"]))
-    if not a or not store.icon_path(a["bundle_id"]).exists():
+    if not a or not store.icon_path(a).exists():
         return Response(_default_icon(db.get_setting("feed_tint")), media_type="image/png")
-    return FileResponse(store.icon_path(a["bundle_id"]), media_type="image/png",
+    return FileResponse(store.icon_path(a), media_type="image/png",
                         headers={"Cache-Control": "public, max-age=3600"})
 
 
@@ -200,8 +207,8 @@ async def install_icon(request: Request):
     s = _signed_or_404(request)
     b = db.one("SELECT app_id FROM builds WHERE id = ?", s["build_id"]) if s else None
     a = db.one("SELECT * FROM apps WHERE id = ?", b["app_id"]) if b else None
-    if a and store.icon_path(a["bundle_id"]).exists():
-        return FileResponse(store.icon_path(a["bundle_id"]), media_type="image/png")
+    if a and store.icon_path(a).exists():
+        return FileResponse(store.icon_path(a), media_type="image/png")
     return Response(_default_icon(db.get_setting("feed_tint")), media_type="image/png")
 
 
@@ -209,6 +216,7 @@ def public_routes(prefix=""):
     return [
         Route(prefix + "/apps.json", apps_json),
         Route(prefix + "/apps-legacy.json", apps_legacy_json),
+        Route(prefix + "/apps-tvos.json", apps_tvos_json),
         Route(prefix + "/dl/{id:int}/{filename}", download, methods=["GET", "HEAD"]),
         Route(prefix + "/icons/{id:int}.png", icon),
     ]
@@ -224,6 +232,7 @@ async def lifespan(app):
         db.log_event("error", f"Icon-Prüfung: {e}")
     sync.start()
     appleid.start()
+    threading.Thread(target=store.backfill_platforms, daemon=True, name="platforms").start()
     db.log_event("info", f"ipa-source {config.VERSION} gestartet, Daten in {config.DATA_DIR}")
     yield
 

@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -162,6 +163,8 @@ def _event(jid, msg):
     j["log"] = j["log"][-30:]
     if msg.get("event") == "show_pin":
         j["pin"] = msg.get("pin", "")
+    if msg.get("event") == "pin":
+        j["need_pin"] = True
 
 
 def job(jid):
@@ -203,6 +206,8 @@ def _save(udid, kind, data: bytes, device: dict = None, **fields) -> int:
         "model": device.get("ProductType", ""), "wifi_mac": (device.get("WiFiAddress") or "").lower(),
     }
     vals = {k: v for k, v in vals.items() if v}
+    if vals.get("model"):
+        vals["device_class"] = device_class(vals["model"])
     vals.update(fields)
     with db.tx() as c:
         row = c.execute("SELECT id FROM pairings WHERE udid=? AND kind=?", (udid, kind)).fetchone()
@@ -216,6 +221,10 @@ def _save(udid, kind, data: bytes, device: dict = None, **fields) -> int:
         cur = c.execute(f"INSERT INTO pairings ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                         (udid, kind, _enc(data), now, now, now, *vals.values()))
         return cur.lastrowid
+
+
+def device_class(model: str) -> str:
+    return "appletv" if (model or "").startswith("AppleTV") else "iphone"
 
 
 def _row(pid):
@@ -237,6 +246,7 @@ def public(r):
         "wifi_debugging": bool(r["wifi_debugging"]), "targets": jloads(r["targets"], []),
         "created_at": r["created_at"], "updated_at": r["updated_at"], "verified_at": r["verified_at"],
         "last_error": r["last_error"], "filename": filename(r),
+        "device_class": r.get("device_class") or device_class(r["model"]),
     }
 
 
@@ -581,3 +591,79 @@ def start_wifiaccept() -> str:
         if any(j["kind"] == "wifi-rp" and j["status"] == "läuft" for j in _jobs.values()):
             raise ValueError("Es wartet bereits eine WLAN-Kopplung")
     return _spawn(_job("wifi-rp"), _do_wifiaccept)
+
+
+# ------------------------------------------- Apple TV (RPPairing with PIN)
+def submit_pin(jid, pin: str):
+    j = _jobs.get(jid)
+    if not j or not j.get("_pin_file"):
+        raise LookupError("Auftrag unbekannt")
+    pin = re.sub(r"\D", "", pin or "")
+    if len(pin) < 4:
+        raise ValueError("PIN fehlt")
+    with open(j["_pin_file"], "w") as f:
+        f.write(pin)
+    j["need_pin"] = False
+
+
+def _do_atvpair(jid, ip, port):
+    j = _jobs[jid]
+    with _TmpFile() as out, _TmpFile(suffix=".pin") as pin:
+        os.unlink(pin.path)               # helper waits until the file appears
+        j["_pin_file"] = pin.path
+        run(["atvpair", "--ip", ip, "--port", str(port), "--host", config.PAIRING_HOST_NAME,
+             "--out", out.path, "--pin-file", pin.path, "--timeout", "180"],
+            timeout=240, on_event=lambda m: _event(jid, m), on_start=lambda p: j.__setitem__("_proc", p))
+        data = out.read()
+    j["need_pin"] = False
+    # temporary id until the TV tells its UDID through the tunnel
+    tmp_udid = f"appletv-{ip}"
+    pid = _save(tmp_udid, "rp", data, {"ProductType": "AppleTV"}, ip=ip,
+                host_name=config.PAIRING_HOST_NAME, device_class="appletv")
+    _event(jid, {"event": "progress", "message": "Frage Gerätedaten über den Tunnel ab"})
+    for attempt in range(4):
+        try:
+            r = _row(pid)
+            tip, tport = rp_endpoint(r, ip)
+            with _TmpFile(_dec(r["data_enc"])) as rp:
+                info = run(["devinfo", "--ip", tip, "--port", str(tport), "--rp", rp.path,
+                            "--host", config.PAIRING_HOST_NAME], timeout=40).get("device") or {}
+            udid = info.get("UniqueDeviceID") or tmp_udid
+            if udid != tmp_udid:
+                old = db.one("SELECT id FROM pairings WHERE udid=? AND kind='rp'", udid)
+                if old:
+                    db.execute("DELETE FROM pairings WHERE id=?", old["id"])
+                db.execute("UPDATE pairings SET udid=? WHERE id=?", udid, pid)
+            upd = {"name": info.get("DeviceName", ""), "ios": info.get("ProductVersion", ""),
+                   "model": info.get("ProductType", "")}
+            _update(pid, **{k: v for k, v in upd.items() if v}, device_class="appletv")
+            break
+        except Exception as e:
+            if attempt == 3:
+                _jobs[jid]["log"].append(f"Gerätedaten nicht abrufbar ({e}) – später „WLAN prüfen“")
+            time.sleep(3)
+    return pid
+
+
+def start_atvpair(ip: str, port: int) -> str:
+    if not ip or not port:
+        raise ValueError("Apple TV wählen (IP und Port)")
+    if not helper():
+        raise RuntimeError("ipas-pair ist in diesem Image nicht enthalten")
+    with _lock:
+        if any(j["kind"] == "atv" and j["status"] == "läuft" for j in _jobs.values()):
+            raise ValueError("Es läuft bereits eine Apple-TV-Kopplung")
+    return _spawn(_job("atv", ip=ip, need_pin=False), _do_atvpair, ip, int(port))
+
+
+def device_info(pid) -> dict:
+    """Name/UDID/OS of a paired device through its connection (lockdown or RPPairing tunnel)."""
+    r = _row(pid)
+    stack = []
+    try:
+        args = wifi_conn_args(r["udid"], "", stack)[0]
+        return run(["devinfo", *args], timeout=40).get("device") or {}
+    finally:
+        for t in stack:
+            t.__exit__()
+

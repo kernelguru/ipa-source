@@ -67,7 +67,31 @@ def parse_profile(data: bytes) -> dict:
         "entitlements": ent,
         "certificates": pl.get("DeveloperCertificates", []),
         "type": ptype,
+        "platforms": _profile_platforms(pl),
     }
+
+
+def _profile_platforms(pl) -> str:
+    """'ios', 'tvos' or 'ios,tvos' from the profile's Platform list."""
+    names = [str(x).lower() for x in (pl.get("Platform") or [])]
+    out = []
+    if not names or any(n in ("ios", "xros", "visionos") for n in names):
+        out.append("ios")
+    if any(n == "tvos" for n in names):
+        out.append("tvos")
+    return ",".join(out or ["ios"])
+
+
+def platforms(c) -> list:
+    """Platforms a stored certificate's profile is valid for (filled in lazily for old entries)."""
+    val = c.get("platforms") or ""
+    if not val:
+        try:
+            val = parse_profile((cert_dir(c["id"]) / "profile.mobileprovision").read_bytes())["platforms"]
+            db.execute("UPDATE certs SET platforms = ? WHERE id = ?", val, c["id"])
+        except Exception:
+            val = "ios"
+    return val.split(",")
 
 
 def parse_p12(data: bytes, password: str) -> dict:
@@ -121,10 +145,10 @@ def add(name: str, p12: bytes, password: str, profile: bytes) -> dict:
     cid = db.execute(
         """INSERT INTO certs(name, team_id, team_name, cert_cn, cert_expires, cert_type, profile_name, profile_uuid,
                              profile_expires, profile_type, app_id, devices, entitlements, password_enc, is_default,
-                             created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             created_at, platforms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         name or p["name"] or c["cn"], p["team_id"] or c["team_id"], p["team_name"], c["cn"], c["expires"], c["type"],
         p["name"], p["uuid"], p["expires"], p["type"], p["app_id"], json.dumps(p["devices"]),
-        json.dumps(p["entitlements"], default=str), encrypt(password or ""), is_default, db.now(),
+        json.dumps(p["entitlements"], default=str), encrypt(password or ""), is_default, db.now(), p["platforms"],
     )
     d = cert_dir(cid)
     d.mkdir(parents=True, exist_ok=True)
@@ -175,4 +199,5 @@ def public(c) -> dict:
         "expired": bool((c["cert_expires"] and c["cert_expires"] < now) or
                         (c["profile_expires"] and c["profile_expires"] < now)),
         "wildcard": c["app_id"].endswith("*"),
+        "platforms": platforms(c),
     }
