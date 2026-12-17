@@ -584,6 +584,7 @@ async function renderPairing() {
       ${st.pairings.length ? `<table><tbody>${st.pairings.map((p) => `<tr data-pid="${p.id}">
           <td><b>${esc(p.name || p.udid)}</b> <span class="badge ${p.kind === "rp" ? "upload" : "release"}">${pairKind[p.kind]}</span>${p.device_class === "appletv" ? ' <span class="badge">Apple TV</span>' : ""}
             <div class="muted small">${p.ios ? "iOS " + esc(p.ios) + " · " : ""}${p.ip ? "WLAN " + esc(p.ip) + " · " : ""}geprüft ${fmtDate(p.verified_at)}${p.kind === "lockdown" ? (p.wifi_debugging ? " · WLAN-Debugging an" : "") : ""}</div>
+            <div class="muted small mono" style="user-select:all">UDID ${esc(p.udid)}</div>
             ${p.targets.length ? `<div class="muted small">In: ${p.targets.map((t) => esc(t.name || t.bundle_id)).join(", ")}</div>` : ""}
             ${p.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(p.last_error)}</div>` : ""}</td>
           <td class="row" style="justify-content:flex-end;flex-wrap:wrap">
