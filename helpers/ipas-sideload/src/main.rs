@@ -20,6 +20,7 @@
 //                                                 Wi-Fi tunnel with an RPPairing file
 //   certs   --email E --anisette URL --state DIR --answer-file F      list development certificates
 //   revoke  … --serial S[,S2]                                         revoke certificates
+//   (all) [--platform tvos]                for an Apple TV
 //   sign    --email E --anisette URL --state DIR --answer-file F --ipa PATH --out FILE.ipa
 //           --device-udid U [--device-name N]    sign only (for installing via Safari)
 
@@ -485,6 +486,10 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    if args.get("platform") == Some("tvos") {
+        // Apple TV: register the device and provision App IDs/profiles for tvOS
+        isideload::dev::device_type::set_default_device_type(DeveloperDeviceType::Tvos);
+    }
     let result = match args.cmd.as_str() {
         "login" => cmd_login(&args).await,
         "install" => cmd_install(&args).await,

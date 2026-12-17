@@ -22,3 +22,7 @@ opt-level = "s"
 lto = true
 strip = true
 codegen-units = 1
+
+# isideload 0.6.0 with a small patch for tvOS provisioning (see ../vendor/README.ipa-source.md)
+[patch.crates-io]
+isideload = { path = "../vendor/isideload" }

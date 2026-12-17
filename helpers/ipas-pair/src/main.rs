@@ -15,7 +15,11 @@
 //   rpverify  --ip IP --port N --rp FILE --host NAME   Wi-Fi: check an RPPairing file
 //   wifiaccept --name NAME --out FILE [--port N] [--timeout S]
 //             iOS 27+: advertise as pairable computer, the iPhone connects, we show the PIN
-//   discover  [--timeout S]                        mDNS: _apple-mobdev2 + _remotepairing
+//   discover  [--timeout S]                        mDNS: _apple-mobdev2, _remotepairing, manual-pairing (Apple TV)
+//   atvpair   --ip IP --port N --host NAME --out FILE --pin-file FILE [--timeout S]
+//             Apple TV: client-initiated RPPairing, PIN shown on the TV
+//   devinfo   CONN                                 device name, UDID, OS version, model
+//   install   CONN --ipa FILE                      upload + install a (signed) IPA
 
 use std::{
     collections::HashMap,
@@ -463,11 +467,130 @@ async fn cmd_wifiaccept(a: &Args) -> Res<Value> {
     result
 }
 
+async fn wait_pin(path: String, timeout: u64) -> String {
+    emit(json!({"event": "pin", "message": "PIN vom Apple TV eingeben"}));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(s) = tokio::fs::read_to_string(&path).await {
+            let pin = s.trim().to_string();
+            if !pin.is_empty() {
+                let _ = tokio::fs::remove_file(&path).await;
+                return pin;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    "000000".to_string()
+}
+
+/// Apple TV (Settings → Remotes and Devices → Remote App and Devices): the TV advertises
+/// _remotepairing-manual-pairing._tcp and shows a PIN; we connect and pair (client side).
+async fn cmd_atvpair(a: &Args) -> Res<Value> {
+    let host = a.req("host")?.to_string();
+    let out = a.req("out")?;
+    let pin_file = a.req("pin-file")?.to_string();
+    let timeout: u64 = a.get("timeout").and_then(|t| t.parse().ok()).unwrap_or(180);
+    let stream = tcp(a).await?;
+    progress("Verbunden – Apple TV zeigt gleich eine PIN");
+    let mut rpf = RpPairingFile::generate(&host);
+    let mut client = RemotePairingClient::new(RpPairingSocket::new(stream), &host);
+    let cb = move || wait_pin(pin_file.clone(), timeout);
+    client.connect(&mut rpf, cb).await.map_err(|e| format!("Kopplung mit dem Apple TV: {e:?}"))?;
+    rpf.write_to_file(out).await.map_err(|e| format!("write {out}: {e}"))?;
+    Ok(json!({"identifier": rpf.identifier}))
+}
+
+async fn cmd_devinfo(a: &Args) -> Res<Value> {
+    if a.get("rp").is_some() {
+        let mut t = rp_tunnel(a).await?;
+        let mut ld = LockdownClient::connect_rsd(&mut t.handle, &mut t.handshake)
+            .await
+            .map_err(|e| format!("lockdown (Tunnel): {e}"))?;
+        return Ok(json!({"device": lockdown_info(&mut ld).await}));
+    }
+    let provider = provider_from(a).await?;
+    let mut ld = LockdownClient::connect(&*provider).await.map_err(|e| format!("lockdown: {e}"))?;
+    if let Ok(pf) = provider.get_pairing_file().await {
+        let _ = ld.start_session(&pf).await;
+    }
+    Ok(json!({"device": lockdown_info(&mut ld).await}))
+}
+
+async fn upload_and_install(afc: &mut AfcClient, ip: &mut InstallationProxyClient, ipa: &str) -> Res<()> {
+    use tokio::io::AsyncReadExt;
+    let total = tokio::fs::metadata(ipa).await.map_err(|e| format!("IPA: {e}"))?.len().max(1);
+    let _ = afc.mk_dir("/PublicStaging".to_string()).await;
+    let remote = format!("/PublicStaging/ipa-source-{}.ipa", std::process::id());
+    let mut f = afc
+        .open(remote.clone(), AfcFopenMode::WrOnly)
+        .await
+        .map_err(|e| format!("AFC open: {e}"))?;
+    let mut src = tokio::fs::File::open(ipa).await.map_err(|e| format!("IPA: {e}"))?;
+    let mut buf = vec![0u8; 4 << 20];
+    let (mut done, mut last) = (0u64, 101u64);
+    loop {
+        let n = src.read(&mut buf).await.map_err(|e| format!("IPA lesen: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        f.write_entire(&buf[..n]).await.map_err(|e| format!("Übertragen: {e}"))?;
+        done += n as u64;
+        let pct = done * 100 / total;
+        if pct != last {
+            last = pct;
+            emit(json!({"event": "progress", "phase": "upload", "progress": pct, "uploaded": done, "total": total,
+                        "message": format!("Übertrage ({pct} %)")}));
+        }
+    }
+    f.close().await.map_err(|e| format!("AFC close: {e}"))?;
+    progress("Installiere");
+    let res = ip
+        .install_with_callback(
+            remote.clone(),
+            None,
+            |(pct, _)| async move {
+                emit(json!({"event": "progress", "phase": "install", "progress": pct,
+                            "message": format!("Installiere ({pct} %)")}));
+            },
+            (),
+        )
+        .await
+        .map_err(|e| format!("Installation: {e}"));
+    let _ = afc.remove(remote).await;
+    res
+}
+
+async fn cmd_install(a: &Args) -> Res<Value> {
+    let ipa = a.req("ipa")?.to_string();
+    if a.get("rp").is_some() {
+        let mut t = rp_tunnel(a).await?;
+        let mut afc = AfcClient::connect_rsd(&mut t.handle, &mut t.handshake)
+            .await
+            .map_err(|e| format!("AFC (Tunnel): {e}"))?;
+        let mut ip = InstallationProxyClient::connect_rsd(&mut t.handle, &mut t.handshake)
+            .await
+            .map_err(|e| format!("installation_proxy (Tunnel): {e}"))?;
+        upload_and_install(&mut afc, &mut ip, &ipa).await?;
+    } else {
+        let provider = provider_from(a).await?;
+        let mut afc = AfcClient::connect(&*provider).await.map_err(|e| format!("AFC: {e}"))?;
+        let mut ip = InstallationProxyClient::connect(&*provider)
+            .await
+            .map_err(|e| format!("installation_proxy: {e}"))?;
+        upload_and_install(&mut afc, &mut ip, &ipa).await?;
+    }
+    Ok(json!({"installed": true}))
+}
+
 fn cmd_discover(a: &Args) -> Res<Value> {
     use mdns_sd::{ServiceDaemon, ServiceEvent};
     let secs: u64 = a.get("timeout").and_then(|t| t.parse().ok()).unwrap_or(4);
     let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
-    let types = ["_apple-mobdev2._tcp.local.", "_remotepairing._tcp.local."];
+    let types = [
+        "_apple-mobdev2._tcp.local.",
+        "_remotepairing._tcp.local.",
+        "_remotepairing-manual-pairing._tcp.local.",
+    ];
     let receivers: Vec<_> = types
         .iter()
         .filter_map(|t| daemon.browse(t).ok().map(|r| (*t, r)))
@@ -524,6 +647,9 @@ async fn main() {
         "verify" => cmd_verify(&args).await,
         "rpverify" => cmd_rpverify(&args).await,
         "wifiaccept" => cmd_wifiaccept(&args).await,
+        "atvpair" => cmd_atvpair(&args).await,
+        "devinfo" => cmd_devinfo(&args).await,
+        "install" => cmd_install(&args).await,
         "discover" => tokio::task::spawn_blocking(move || cmd_discover(&args))
             .await
             .unwrap_or_else(|e| Err(e.to_string())),
