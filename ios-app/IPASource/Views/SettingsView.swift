@@ -22,6 +22,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { SourcesView() } label: {
+                        LabeledContent {
+                            Text("\(model.sources.count)")
+                        } label: { Label("Quellen", systemImage: "shippingbox") }
+                    }
+                }
+
+                Section {
                     Toggle("Vor Ablauf erinnern", isOn: $notifyEnabled)
                     if notifyEnabled {
                         Picker("Erste Erinnerung", selection: $notifyLeadHours) {
@@ -42,6 +50,7 @@ struct SettingsView: View {
                 Section {
                     Label("„Alle Apps in ipa-source erneuern“", systemImage: "arrow.clockwise.circle")
                     Label("„Ablauf in ipa-source“", systemImage: "clock")
+                    Label("„Quellen in ipa-source aktualisieren“", systemImage: "shippingbox")
                     Label("„IPA-Link an ipa-source senden“", systemImage: "link")
                 } header: { Text("Kurzbefehle") } footer: {
                     Text("Tipp: In der Kurzbefehle-App eine Automation „Wenn ich nach Hause komme“ oder „Wenn ich mich mit dem WLAN verbinde“ mit „Alle Apps erneuern“ anlegen. Dann ist das iPhone meist entsperrt und im Heimnetz.")

@@ -522,6 +522,20 @@ async def source_sync(request):
 
 
 @endpoint("full")
+async def app_sync(request):
+    """POST -> re-check all sources that delivered builds of this app."""
+    aid = int(request.path_params["id"])
+    get_or_404("SELECT id FROM apps WHERE id = ?", aid)
+    rows = db.all_("SELECT DISTINCT s.id, s.repo FROM builds b JOIN sources s ON s.id = b.source_id "
+                   "WHERE b.app_id = ? AND s.enabled = 1 ORDER BY s.repo", aid)
+    if not rows:
+        raise ApiError(400, "no_source", "Diese App stammt aus keiner aktiven Quelle (z. B. Upload)")
+    for r in rows:
+        sync.enqueue("source", r["id"])
+    return JSONResponse({"queued": len(rows), "sources": [r["repo"] for r in rows]}, status_code=202)
+
+
+@endpoint("full")
 async def sync_all(request):
     sync.enqueue("all")
     return JSONResponse({"queued": True}, status_code=202)
@@ -1175,6 +1189,7 @@ def routes():
         Route(p + "/apps", apps, methods=["GET"]),
         Route(p + "/apps/{id:int}", app_detail, methods=["GET", "PATCH", "DELETE"]),
         Route(p + "/apps/{id:int}/icon", app_icon, methods=["PUT"]),
+        Route(p + "/apps/{id:int}/sync", app_sync, methods=["POST"]),
         Route(p + "/apps/{id:int}/custom-icon", app_custom_icon, methods=["PUT", "DELETE"]),
         Route(p + "/apps/{id:int}/inject-icon", app_inject_icon, methods=["POST"]),
         Route(p + "/tools/fetch-image", fetch_image, methods=["GET"]),

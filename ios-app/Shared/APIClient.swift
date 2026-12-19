@@ -135,6 +135,20 @@ final class APIClient: @unchecked Sendable {
     func deleteBuild(_ id: Int) async throws { try await sendIgnoring("DELETE", "/builds/\(id)") }
     func syncAll() async throws { try await sendIgnoring("POST", "/sync") }
 
+    // MARK: - Quellen
+
+    func sources() async throws -> [Source] { try await send("GET", "/sources", as: SourcesResponse.self).sources }
+    func addSource(_ body: [String: Any]) async throws -> Source { try await send("POST", "/sources", json: body) }
+    func updateSource(_ id: Int, _ body: [String: Any]) async throws -> Source { try await send("PATCH", "/sources/\(id)", json: body) }
+    func deleteSource(_ id: Int, deleteBuilds: Bool) async throws {
+        try await sendIgnoring("DELETE", "/sources/\(id)" + (deleteBuilds ? "?delete_builds=1" : ""))
+    }
+    func syncSource(_ id: Int) async throws { try await sendIgnoring("POST", "/sources/\(id)/sync") }
+    func syncApp(_ id: Int) async throws -> AppSyncResponse { try await send("POST", "/apps/\(id)/sync") }
+    func githubStatus() async throws -> GitHubStatus { try await send("GET", "/github") }
+    func githubRepos() async throws -> [GitHubRepo] { try await send("GET", "/github/repos", as: GitHubReposResponse.self).repos }
+    func scanRepo(_ fullName: String) async throws -> RepoScan { try await send("GET", "/github/repos/\(fullName)/scan") }
+
     // MARK: - Eigenes Zertifikat
 
     func certs() async throws -> CertsResponse { try await send("GET", "/certs") }

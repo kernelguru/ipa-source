@@ -12,6 +12,8 @@ final class AppModel: ObservableObject {
     @Published var apple: AppleStatus?
     @Published var pairings: [Pairing] = []
     @Published var certs: [Cert] = []
+    @Published var sources: [Source] = []
+    @Published var worker: ServerStatus.Worker?
     @Published var zsignAvailable = false
 
     @Published var loading = false
@@ -79,7 +81,8 @@ final class AppModel: ObservableObject {
         async let c: Void = loadPairings(api)
         async let d: Void = loadCerts(api)
         async let e: Void = loadInfo(api)
-        _ = await (a, b, c, d, e)
+        async let f: Void = loadSources(api)
+        _ = await (a, b, c, d, e, f)
     }
 
     private func handle(_ error: Error) {
@@ -93,9 +96,39 @@ final class AppModel: ObservableObject {
     func loadInfo(_ api: APIClient) async {
         do {
             serverVersion = try await api.info().version
-            counts = try await api.status().counts
+            let st = try await api.status()
+            counts = st.counts
+            worker = st.worker
         } catch { handle(error) }
     }
+
+    func loadSources(_ api: APIClient? = nil) async {
+        guard let api = api ?? self.api else { return }
+        do { sources = try await api.sources() } catch { handle(error) }
+    }
+
+    /// Nach einem Sync-Auftrag: Status abfragen, bis der Server fertig ist, dann neu laden.
+    private var syncWatch: Task<Void, Never>?
+    func watchSync() {
+        syncWatch?.cancel()
+        syncWatch = Task { [weak self] in
+            var idle = 0
+            for _ in 0..<600 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, let api = self.api, !Task.isCancelled else { return }
+                guard let st = try? await api.status() else { continue }
+                self.worker = st.worker
+                self.counts = st.counts
+                let busy = st.worker?.running != nil || (st.worker?.queued ?? 0) > 0
+                await self.loadSources(api)
+                if busy { idle = 0 } else { idle += 1 }
+                if idle >= 2 { break }
+            }
+            await self?.loadApps()
+        }
+    }
+
+    var syncing: Bool { worker?.running != nil || (worker?.queued ?? 0) > 0 }
 
     func loadApps(_ api: APIClient? = nil) async {
         guard let api = api ?? self.api else { return }

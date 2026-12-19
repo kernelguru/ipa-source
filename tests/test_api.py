@@ -99,6 +99,8 @@ def main():
              f"\r\n--{boundary}--\r\n".encode()
         st, d = call("POST", "/api/v1/uploads", raw=mp, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
         check(st == 201 and d["app"]["build_count"] == 2, "multipart upload via session")
+        st, e = call("POST", f"/api/v1/apps/{d['app']['id']}/sync")
+        check(st == 400 and e["error"]["code"] == "no_source", "app sync without source -> 400")
 
         basic = "Basic " + base64.b64encode(b"admin:password123").decode()
         st, _ = call("PUT", "/dav/Beta.ipa", raw=(tmp / "b.ipa").read_bytes(), auth=basic)

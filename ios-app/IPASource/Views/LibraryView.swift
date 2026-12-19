@@ -63,15 +63,21 @@ struct LibraryView: View {
             .searchable(text: $search, prompt: "App oder Bundle-ID")
             .refreshable { await model.loadApps() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink { SourcesView() } label: {
+                        if model.syncing { ProgressView() } else { Label("Quellen", systemImage: "shippingbox") }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { importing = true } label: { Label("IPA hochladen", systemImage: "square.and.arrow.up") }
                         Button { askLink = true } label: { Label("Von Link laden", systemImage: "link") }
                         Button {
-                            runner.run("Synchronisiere …", success: "Quellen werden im Hintergrund abgeglichen.") {
+                            runner.run("Starte …") {
                                 try await model.api?.syncAll()
+                                model.watchSync()
                             }
-                        } label: { Label("Quellen synchronisieren", systemImage: "arrow.triangle.2.circlepath") }
+                        } label: { Label("Alle Quellen aktualisieren", systemImage: "arrow.triangle.2.circlepath") }
                     } label: { Image(systemName: "plus.circle") }
                 }
             }
@@ -130,6 +136,8 @@ struct AppDetailView: View {
     @State private var app: AppItem?
     @State private var installBuild: Build?
     @State private var error: String?
+    @State private var syncing = false
+    @StateObject private var runner = ActionRunner()
 
     private var current: AppItem { app ?? initial }
 
@@ -179,11 +187,47 @@ struct AppDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { syncThis() } label: {
+                    if syncing { ProgressView() } else { Label("Aktualisieren", systemImage: "arrow.clockwise") }
+                }
+                .disabled(syncing || !(current.builds ?? []).contains { $0.source_id != nil })
+            }
+        }
         .sheet(item: $installBuild) { b in InstallSheet(app: current, build: b) }
+        .actionRunner(runner)
     }
 
     private func load() async {
         do { app = try await model.api?.app(appID) } catch { self.error = error.localizedDescription }
+    }
+
+    /// Quelle(n) dieser App neu prüfen, warten bis der Server fertig ist, dann neu laden.
+    private func syncThis() {
+        runner.run("Aktualisiere \(current.name) …") {
+            guard let api = model.api else { throw APIError.notConfigured }
+            let r = try await api.syncApp(appID)
+            syncing = true
+            defer { syncing = false }
+            var idle = 0
+            for _ in 0..<300 {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                let st = try await api.status()
+                model.worker = st.worker
+                let busy = st.worker?.running != nil || (st.worker?.queued ?? 0) > 0
+                idle = busy ? 0 : idle + 1
+                if idle >= 2 { break }
+            }
+            let before = current.builds?.count ?? 0
+            await load()
+            await model.loadApps()
+            await model.loadSources()
+            let added = (current.builds?.count ?? 0) - before
+            runner.message = added > 0
+                ? "\(added) neue\(added == 1 ? "r" : "") Build\(added == 1 ? "" : "s") geladen."
+                : "Keine neuen Builds in \((r.sources ?? []).joined(separator: ", "))."
+        }
     }
 }
 

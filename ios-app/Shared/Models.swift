@@ -57,14 +57,79 @@ struct Me: Decodable {
 
 struct ServerStatus: Decodable {
     struct Counts: Decodable { let apps: Int?; let builds: Int?; let sources: Int?; let bytes: Int64? }
+    struct Worker: Decodable { let running: String?; let queued: Int?; let last_full_sync: String? }
     let counts: Counts?
+    let worker: Worker?
 }
+
+// MARK: - Quellen (GitHub, Gitea/Forgejo, Codeberg)
+
+struct Source: Decodable, Identifiable, Hashable {
+    let id: Int
+    let kind: String
+    let repo: String
+    let host: String?
+    let label: String?
+    let provider: String?
+    let web_url: String?
+    let use_releases: Bool
+    let use_artifacts: Bool
+    let include_prereleases: Bool
+    let asset_pattern: String?
+    let artifact_name: String?
+    let artifact_branch: String?
+    let keep_releases: Int?
+    let keep_artifacts: Int?
+    let enabled: Bool
+    let last_sync_at: String?
+    let last_status: String?
+    let last_error: String?
+    let build_count: Int?
+    let syncing: Bool?
+    let has_token: Bool?
+
+    var title: String { (label?.isEmpty == false ? label : nil) ?? repo }
+    var isGitHub: Bool { kind == "github" }
+}
+
+struct SourcesResponse: Decodable { let sources: [Source] }
+
+struct GitHubStatus: Decodable {
+    let connected: Bool
+    let user: String?
+    let error: String?
+}
+
+struct GitHubRepo: Decodable, Identifiable, Hashable {
+    var id: String { full_name }
+    let full_name: String
+    let `private`: Bool?
+    let description: String?
+    let pushed_at: String?
+    let archived: Bool?
+    let source_id: Int?
+}
+
+struct GitHubReposResponse: Decodable { let repos: [GitHubRepo] }
+
+struct RepoScan: Decodable {
+    struct Artifact: Decodable, Hashable { let name: String; let count: Int? }
+    let repo: String?
+    let releases_with_ipa: Int?
+    let latest_release: String?
+    let artifact_names: [Artifact]?
+    let suggested: Bool?
+    let error: String?
+}
+
+struct AppSyncResponse: Decodable { let queued: Int?; let sources: [String]? }
 
 // MARK: - Bibliothek
 
 struct Build: Decodable, Identifiable, Hashable {
     let id: Int
     let app_id: Int?
+    let source_id: Int?
     let version: String?
     let build_version: String?
     let min_os: String?

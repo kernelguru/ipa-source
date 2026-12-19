@@ -92,6 +92,19 @@ struct SendLinkIntent: AppIntent {
     }
 }
 
+/// Alle Quellen (Repos) auf neue IPAs prüfen.
+struct SyncSourcesIntent: AppIntent {
+    static var title: LocalizedStringResource = "Quellen aktualisieren"
+    static var description = IntentDescription("Lässt ipa-source alle Repos auf neue Releases und Artefakte prüfen.")
+    static var openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let api = try client()
+        do { try await api.syncAll() } catch { throw IntentError(message: error.localizedDescription) }
+        return .result(dialog: "Quellen werden aktualisiert.")
+    }
+}
+
 struct IPASourceShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: RefreshAllAppsIntent(),
@@ -105,6 +118,10 @@ struct IPASourceShortcuts: AppShortcutsProvider {
                               "Wann laufen meine Apps in \(.applicationName) ab"],
                     shortTitle: "Ablauf",
                     systemImageName: "clock")
+        AppShortcut(intent: SyncSourcesIntent(),
+                    phrases: ["Quellen in \(.applicationName) aktualisieren"],
+                    shortTitle: "Quellen",
+                    systemImageName: "shippingbox")
         AppShortcut(intent: SendLinkIntent(),
                     phrases: ["IPA-Link an \(.applicationName) senden"],
                     shortTitle: "Link senden",
