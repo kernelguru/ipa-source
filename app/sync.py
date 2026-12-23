@@ -8,7 +8,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from . import config, db, github, providers, store, uploads
+from . import artifacts, config, db, github, providers, store, uploads
 
 _queue: "queue.Queue[tuple]" = queue.Queue()
 _state = {"running": None, "queued": 0, "last_full_sync": None}
@@ -72,8 +72,17 @@ def _remote_candidates(src):
                     "fetch": lambda dest, a=asset: github.download(a["url"], dest),
                 })
     if src["use_artifacts"]:
+        ignored = {r["ref"] for r in db.all_("SELECT ref FROM ignored_artifacts WHERE source_id = ?", src["id"])}
+        unmatched = src.setdefault("_unmatched", [])
         for art in github.artifacts(src["repo"]):
-            if art.get("expired") or not fnmatch.fnmatch(art["name"], src["artifact_name"] or "*"):
+            if art.get("expired") or str(art["id"]) in ignored:
+                continue
+            if not fnmatch.fnmatch(art["name"], src["artifact_name"] or "*"):
+                if artifacts.looks_ipa(art["name"]) and art["name"] not in unmatched:
+                    unmatched.append(art["name"])
+                continue
+            # debug symbols, logs, Docker build records … never hold an app (unless asked for explicitly)
+            if artifacts.looks_non_ipa(art["name"]) and not artifacts.looks_non_ipa(src["artifact_name"] or "*"):
                 continue
             run = art.get("workflow_run") or {}
             if src["artifact_branch"] and run.get("head_branch") != src["artifact_branch"]:
@@ -95,6 +104,10 @@ def _remote_candidates(src):
     return out
 
 
+class NoIPA(ValueError):
+    """Artifact holds no app – remembered so it is not downloaded again on every sync."""
+
+
 def _fetch_artifact(art, dest: Path, inner_pattern):
     zpath = dest.with_name(dest.name + ".zip")
     github.download(art["archive_download_url"], zpath, accept="application/vnd.github+json")
@@ -109,7 +122,9 @@ def _fetch_artifact(art, dest: Path, inner_pattern):
             if any(n.startswith("Payload/") for n in names):
                 zpath.replace(dest)
                 return
-        raise ValueError(f"keine Datei '{inner_pattern}' im Artefakt {art['name']}")
+        raise NoIPA(f"keine Datei '{inner_pattern}' im Artefakt {art['name']}")
+    except zipfile.BadZipFile:
+        raise NoIPA(f"Artefakt {art['name']} ist kein ZIP – enthält keine App")
     finally:
         zpath.unlink(missing_ok=True)
 
@@ -125,11 +140,12 @@ def sync_source(source_id: int):
         candidates = _remote_candidates(src)
         limits = {"release": src["keep_releases"], "artifact": src["keep_artifacts"]}
         counts = {"release": 0, "artifact": 0}
+        ignored_now = []
         for c in candidates:
             if counts[c["origin"]] >= limits[c["origin"]]:
                 continue
-            counts[c["origin"]] += 1
             if store.find_build(src["id"], c["origin"], c["ref"]):
+                counts[c["origin"]] += 1
                 continue
             tmp = config.TMP_DIR / f"{uuid.uuid4().hex}.ipa"
             try:
@@ -138,13 +154,27 @@ def sync_source(source_id: int):
                 store.import_ipa(tmp, origin=c["origin"], origin_ref=c["ref"], source_id=src["id"],
                                  date=c["date"], notes=c["notes"], filename=c["filename"])
                 imported += 1
+                counts[c["origin"]] += 1
+            except NoIPA as e:
+                # not an app (symbols, logs, Docker records …): remember and do not count it
+                db.execute("INSERT OR IGNORE INTO ignored_artifacts(source_id, ref, name, reason, created_at) "
+                           "VALUES(?,?,?,?,?)", src["id"], c["ref"], c["label"], str(e)[:500], db.now())
+                db.log_event("info", f"{src['repo']}: {c['label']} übersprungen – {e}")
+                ignored_now.append(c["label"])
             except Exception as e:
+                counts[c["origin"]] += 1
                 errors.append(f"{c['label']}: {e}")
                 db.log_event("error", f"{src['repo']}: {c['label']}: {e}")
             finally:
                 tmp.unlink(missing_ok=True)
         removed = store.apply_retention(src)
         status_msg = f"{imported} neu, {removed} entfernt"
+        if ignored_now:
+            status_msg += f", {len(ignored_now)} Artefakt(e) ohne App ignoriert"
+        if src.get("_unmatched") and not imported:
+            names = src["_unmatched"]
+            status_msg += (f" · {len(names)} Artefakt(e) passen nicht zum Muster „{src['artifact_name']}“, "
+                           f"z. B. {names[0]}")
         db.execute(
             "UPDATE sources SET last_sync_at=?, last_status=?, last_error=? WHERE id=?",
             db.now(), status_msg, "; ".join(errors)[:2000], src["id"],

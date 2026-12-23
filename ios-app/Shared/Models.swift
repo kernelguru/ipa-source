@@ -113,7 +113,7 @@ struct GitHubRepo: Decodable, Identifiable, Hashable {
 struct GitHubReposResponse: Decodable { let repos: [GitHubRepo] }
 
 struct RepoScan: Decodable {
-    struct Artifact: Decodable, Hashable { let name: String; let count: Int? }
+    struct Artifact: Decodable, Hashable { let name: String; let count: Int?; let pattern: String?; let ipa_like: Bool? }
     let repo: String?
     let releases_with_ipa: Int?
     let latest_release: String?

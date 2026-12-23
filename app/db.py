@@ -237,7 +237,28 @@ SCHEMA = [
     """,
     # v10: platforms (iOS / tvOS) – apps are unique per (bundle_id, platform)
     lambda c: _v10_platforms(c),
+    # v11: artifacts without an app (symbols, logs …) are remembered; exact artifact names -> patterns
+    lambda c: _v11_artifacts(c),
 ]
+
+
+def _v11_artifacts(c):
+    from .artifacts import is_pattern, name_glob
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS ignored_artifacts (
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        ref TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (source_id, ref)
+    );
+    """)
+    # older versions suggested the concrete artifact name (incl. version/run number) – make it a pattern
+    for r in c.execute("SELECT id, artifact_name FROM sources").fetchall():
+        name = r[1] or ""
+        if name and not is_pattern(name) and any(ch.isdigit() for ch in name):
+            c.execute("UPDATE sources SET artifact_name = ? WHERE id = ?", (name_glob(name), r[0]))
 
 
 def _v10_platforms(c):

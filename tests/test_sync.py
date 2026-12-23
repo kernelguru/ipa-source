@@ -29,7 +29,8 @@ RELEASES = [rel("v1.1", "2026-11-05T00:00:00Z", "ipa-1.1-6"), rel("v1.0", "2026-
 ARTS = [art(9, "2026-11-10T00:00:00Z", "art-1.2-8"), art(8, "2026-11-08T00:00:00Z", "art-1.2-7", "dev"),
         art(7, "2026-11-04T23:00:00Z", "art-1.1-6"), art(6, "2026-11-03T00:00:00Z", "art-1.1-5")]
 github.releases = lambda repo: RELEASES
-github.artifacts = lambda repo: [a for a in ARTS]
+OTHER = {}
+github.artifacts = lambda repo: list(OTHER.get(repo, ARTS))
 github.download = lambda url, dest, accept=None: (dest.parent.mkdir(parents=True, exist_ok=True), shutil.copy(files[url], dest))
 
 sid = db.execute("INSERT INTO sources(kind, repo, use_artifacts, artifact_branch, keep_releases, keep_artifacts, created_at) "
@@ -53,4 +54,45 @@ sync.sync_source(sid)
 arts = [b["origin_ref"] for b in db.all_("SELECT origin_ref FROM builds WHERE origin='artifact' ORDER BY date DESC")]
 print("artifacts after expiry+new:", arts)
 ok &= arts == ["10", "9"]
+
+# artifacts without an app: symbols (zip w/o IPA), Docker build record, non-zip -> ignored, not retried
+sym = tmp / "sym.zip"
+with zipfile.ZipFile(sym, "w") as zz: zz.writestr("X.app.dSYM/Contents/Info.plist", "x")
+junk = tmp / "junk.bin"; junk.write_bytes(b"not a zip")
+files.update({"sym": sym, "junk": junk})
+mk = lambda i, name, key, date: {"id": i, "name": name, "expired": False, "created_at": date,
+                                 "archive_download_url": key, "workflow_run": {"head_branch": "main"}}
+OTHER["me/y"] = [mk(21, "x_ios_symbols", "sym", "2026-12-03T00:00:00Z"),
+                 mk(22, "me~y~UC80FJ.dockerbuild", "junk", "2026-12-02T00:00:00Z"),
+                 mk(23, "build-output", "junk", "2026-12-01T12:00:00Z"),
+                 mk(24, "X-1.2-8-unsigned.ipa", "art-1.2-8", "2026-12-01T00:00:00Z")]
+sid2 = db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, keep_artifacts, created_at) "
+                  "VALUES('github','me/y',0,1,1,?)", db.now())
+downloads = []
+_dl = github.download
+github.download = lambda url, dest, accept=None: (downloads.append(url), _dl(url, dest, accept))
+sync.sync_source(sid2)
+s2 = db.one("SELECT * FROM sources WHERE id=?", sid2)
+print("me/y:", s2["last_status"], "| error:", s2["last_error"] or "-", "| downloads:", downloads)
+ok &= not s2["last_error"] and db.one("SELECT COUNT(*) n FROM builds WHERE source_id=?", sid2)["n"] == 1
+ok &= "sym" not in downloads                     # symbols skipped by name
+downloads.clear(); sync.sync_source(sid2)
+print("second sync downloads:", downloads)
+ok &= downloads == []                            # junk remembered as 'no app'
+
+# pattern hint + old exact names become patterns
+from app.artifacts import name_glob
+ok &= name_glob("PangolinAdmin-0.1.0-13-unsigned.ipa") == "PangolinAdmin-*-unsigned.ipa"
+sid3 = db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, artifact_name, created_at) "
+                  "VALUES('github','me/z',0,1,'X-1.2-7-unsigned.ipa',?)", db.now())
+OTHER["me/z"] = [mk(31, "X-1.2-8-unsigned.ipa", "art-1.2-8", "2026-12-05T00:00:00Z")]
+sync.sync_source(sid3)
+st3 = db.one("SELECT last_status FROM sources WHERE id=?", sid3)["last_status"]
+print("me/z:", st3)
+ok &= "passen nicht zum Muster" in st3
+with db.conn() as c:
+    db._v11_artifacts(c)
+ok &= db.one("SELECT artifact_name FROM sources WHERE id=?", sid3)["artifact_name"] == "X-*-unsigned.ipa"
+sync.sync_source(sid3)
+ok &= db.one("SELECT COUNT(*) n FROM builds WHERE source_id=?", sid3)["n"] == 1
 print("\nOK" if ok else "\nFAIL"); sys.exit(0 if ok else 1)

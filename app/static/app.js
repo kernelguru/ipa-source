@@ -340,8 +340,8 @@ async function renderGithubRepos() {
       $("[data-scan]", tr)?.addEventListener("click", () => scan(name));
       $("[data-add]", tr)?.addEventListener("click", () => {
         const s = scans[name] && scans[name] !== "…" ? scans[name] : null;
-        const art = s?.artifact_names?.find((a) => /ipa|ios/i.test(a.name)) || s?.artifact_names?.[0];
-        modal(sourceForm({ repo: name, use_releases: !s || s.releases_with_ipa > 0, use_artifacts: !!art, artifact_name: art ? art.name : "*" }),
+        const art = s?.artifact_names?.find((a) => a.ipa_like ?? /ipa|ios/i.test(a.name));
+        modal(sourceForm({ repo: name, use_releases: !s || s.releases_with_ipa > 0, use_artifacts: !!art, artifact_name: art ? (art.pattern || art.name) : "*" }),
           async (f) => { await api("POST", "/sources", sourcePayload(f)); toast("Quelle angelegt, Sync läuft"); repos.find((r) => r.full_name === name).source_id = 1; draw(); });
       });
     });

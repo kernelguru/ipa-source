@@ -391,7 +391,8 @@ struct AddSourceSheet: View {
                         Section { HStack { ProgressView(); Text("Prüfe Repo …") } }
                     }
                     SourceSettingsForm(settings: $settings, github: isGitHubRepo,
-                                       artifactSuggestions: scan?.artifact_names?.map(\.name) ?? [])
+                                       artifactSuggestions: Array(Set(scan?.artifact_names?.filter { $0.ipa_like ?? true }
+                                           .map { $0.pattern ?? $0.name } ?? [])).sorted())
                 }
 
                 if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -478,9 +479,13 @@ struct AddSourceSheet: View {
             scan = r
             // Vorschlag: was es im Repo gibt
             settings.useReleases = (r.releases_with_ipa ?? 0) > 0 || (r.artifact_names ?? []).isEmpty
-            let ipaLike = (r.artifact_names ?? []).filter { $0.name.localizedCaseInsensitiveContains("ipa") || $0.name.localizedCaseInsensitiveContains("ios") }
+            let ipaLike = (r.artifact_names ?? []).filter {
+                $0.ipa_like ?? ($0.name.localizedCaseInsensitiveContains("ipa") || $0.name.localizedCaseInsensitiveContains("ios"))
+            }
             settings.useArtifacts = !ipaLike.isEmpty
-            if ipaLike.count == 1 { settings.artifactName = ipaLike[0].name }
+            // Muster statt exaktem Namen – Version und Build-Nummer ändern sich bei jedem Lauf
+            let patterns = Array(Set(ipaLike.map { $0.pattern ?? $0.name }))
+            if patterns.count == 1 { settings.artifactName = patterns[0] }
         }
     }
 

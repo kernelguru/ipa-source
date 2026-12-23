@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import config, db
+from . import artifacts, config, db
 
 API = "https://api.github.com"
 UA = "ipa-source"
@@ -158,11 +158,12 @@ def scan_repo(repo, asset_pattern="*.ipa"):
         for a in artifacts(repo):
             if not a.get("expired"):
                 names[a["name"]] = names.get(a["name"], 0) + 1
-        result["artifact_names"] = [{"name": n, "count": c} for n, c in names.items()]
+        result["artifact_names"] = [{"name": n, "count": c, "pattern": artifacts.name_glob(n),
+                                     "ipa_like": artifacts.looks_ipa(n)} for n, c in names.items()]
     except GitHubError as e:
         if not result["error"]:
             result["error"] = str(e)
-    ipa_like = [n for n in result["artifact_names"] if "ipa" in n["name"].lower() or "ios" in n["name"].lower()]
+    ipa_like = [n for n in result["artifact_names"] if n["ipa_like"]]
     result["suggested"] = bool(result["releases_with_ipa"] or ipa_like)
     return result
 
