@@ -45,7 +45,8 @@ def _gitea_candidates(src):
                 "notes": (rel.get("body") or rel.get("name") or "").strip(),
                 "filename": asset["name"],
                 "label": f"Release {rel['tag_name']}",
-                "fetch": lambda dest, a=asset: providers.download(a["browser_download_url"], dest, tok, src["host"]),
+                "fetch": lambda dest, a=asset: _fetch_asset(
+                    lambda p: providers.download(a["browser_download_url"], p, tok, src["host"]), dest, src["asset_pattern"]),
             })
     out.sort(key=lambda c: c["date"] or "", reverse=True)
     return out
@@ -69,7 +70,7 @@ def _remote_candidates(src):
                     "notes": (rel.get("body") or rel.get("name") or "").strip(),
                     "filename": asset["name"],
                     "label": f"Release {rel['tag_name']}",
-                    "fetch": lambda dest, a=asset: github.download(a["url"], dest),
+                    "fetch": lambda dest, a=asset: _fetch_asset(lambda p: github.download(a["url"], p), dest, src["asset_pattern"]),
                 })
     if src["use_artifacts"]:
         ignored = {r["ref"] for r in db.all_("SELECT ref FROM ignored_artifacts WHERE source_id = ?", src["id"])}
@@ -112,21 +113,23 @@ def _fetch_artifact(art, dest: Path, inner_pattern):
     zpath = dest.with_name(dest.name + ".zip")
     github.download(art["archive_download_url"], zpath, accept="application/vnd.github+json")
     try:
-        with zipfile.ZipFile(zpath) as z:
-            names = z.namelist()
-            ipa = next((n for n in names if fnmatch.fnmatch(n.rsplit("/", 1)[-1], inner_pattern)), None)
-            if ipa:
-                with z.open(ipa) as s, open(dest, "wb") as f:
-                    shutil.copyfileobj(s, f, length=1024 * 1024)
-                return
-            if any(n.startswith("Payload/") for n in names):
-                zpath.replace(dest)
-                return
-        raise NoIPA(f"keine Datei '{inner_pattern}' im Artefakt {art['name']}")
-    except zipfile.BadZipFile:
-        raise NoIPA(f"Artefakt {art['name']} ist kein ZIP – enthält keine App")
+        if not zipfile.is_zipfile(zpath):
+            raise NoIPA(f"Artefakt {art['name']} ist kein ZIP – enthält keine App")
+        if not artifacts.extract_app(zpath, dest, inner_pattern):
+            raise NoIPA(f"keine Datei '{inner_pattern}' im Artefakt {art['name']}")
     finally:
         zpath.unlink(missing_ok=True)
+
+
+def _fetch_asset(download, dest: Path, pattern):
+    """Release asset: an IPA, or a ZIP that contains one (also nested)."""
+    raw = dest.with_name(dest.name + ".asset")
+    try:
+        download(raw)
+        if not artifacts.extract_app(raw, dest, pattern):
+            raise ValueError("keine App im Release-Asset (weder IPA noch ZIP mit IPA)")
+    finally:
+        raw.unlink(missing_ok=True)
 
 
 def sync_source(source_id: int):

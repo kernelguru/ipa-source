@@ -95,4 +95,30 @@ with db.conn() as c:
 ok &= db.one("SELECT artifact_name FROM sources WHERE id=?", sid3)["artifact_name"] == "X-*-unsigned.ipa"
 sync.sync_source(sid3)
 ok &= db.one("SELECT COUNT(*) n FROM builds WHERE source_id=?", sid3)["n"] == 1
+
+# IPA zipped again inside the artifact (zip in zip), and a release asset that is a ZIP with the IPA
+inner = tmp / "inner.zip"
+with zipfile.ZipFile(inner, "w") as zz: zz.write(files["ipa-1.2-8"], "build/X.ipa")
+outer = tmp / "outer.zip"
+with zipfile.ZipFile(outer, "w") as zz: zz.write(inner, "X-ipa.zip"); zz.writestr("README.txt", "hi")
+files["nested"] = outer
+OTHER["me/n"] = [mk(41, "X-ipa", "nested", "2026-12-06T00:00:00Z")]
+sid4 = db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, created_at) VALUES('github','me/n',0,1,?)", db.now())
+sync.sync_source(sid4)
+s4 = db.one("SELECT * FROM sources WHERE id=?", sid4)
+print("me/n (zip in zip):", s4["last_status"], "|", s4["last_error"] or "-")
+ok &= db.one("SELECT COUNT(*) n FROM builds WHERE source_id=?", sid4)["n"] == 1
+
+relzip = tmp / "rel.zip"
+with zipfile.ZipFile(relzip, "w") as zz: zz.write(files["ipa-1.1-6"], "X.ipa")
+files["relzip"] = relzip
+_rel = github.releases
+github.releases = lambda repo: ([{"tag_name": "v9", "published_at": "2026-12-07T00:00:00Z", "body": "",
+                                  "assets": [{"name": "X-ios.zip", "url": "relzip"}]}] if repo == "me/r" else _rel(repo))
+sid5 = db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, asset_pattern, created_at) "
+                  "VALUES('github','me/r',1,0,'*.zip',?)", db.now())
+sync.sync_source(sid5)
+s5 = db.one("SELECT * FROM sources WHERE id=?", sid5)
+print("me/r (release zip):", s5["last_status"], "|", s5["last_error"] or "-")
+ok &= db.one("SELECT COUNT(*) n FROM builds WHERE source_id=?", sid5)["n"] == 1
 print("\nOK" if ok else "\nFAIL"); sys.exit(0 if ok else 1)

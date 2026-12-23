@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from . import config, db, github, providers, store
+from . import artifacts, config, db, github, providers, store
 
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
@@ -134,7 +134,14 @@ def _run(did: int):
         _set(did, current_url=url)
         _fetch(url, tmp, did)
         if not _is_ipa(tmp):
-            raise ValueError("Die Datei ist keine IPA (kein Payload/*.app im Archiv)")
+            # ZIP with the IPA inside (also nested)?
+            inner = tmp.with_name(tmp.name + ".app.ipa")
+            try:
+                if not artifacts.extract_app(tmp, inner):
+                    raise ValueError("Die Datei ist keine IPA und enthält auch keine (kein Payload/*.app im Archiv)")
+                inner.replace(tmp)
+            finally:
+                inner.unlink(missing_ok=True)
         notes = "\n".join(x for x in (d["notes"], notes_extra, f"Geladen von {urllib.parse.urlparse(url).netloc}") if x)
         b = store.import_ipa(tmp, origin="download", origin_ref=f"dl-{did}", filename=filename, notes=notes)
         _set(did, status="fertig", build_id=b["id"], finished_at=db.now())
@@ -161,7 +168,7 @@ def _resolve(url: str, did: int):
     u = urllib.parse.urlparse(url)
     host = u.netloc.lower()
     parts = [p for p in u.path.split("/") if p]
-    if u.path.lower().endswith(".ipa"):
+    if u.path.lower().endswith((".ipa", ".zip")):
         return url, None, "", None
 
     if host in ("www.dropbox.com", "dropbox.com"):
