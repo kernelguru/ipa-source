@@ -1,0 +1,34 @@
+[package]
+name = "ipas-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "On-device core for the ipa-source iOS app: RPPairing, install, house_arrest, signing"
+
+[lib]
+name = "ipascore"
+crate-type = ["staticlib"]
+
+[dependencies]
+idevice = { version = "0.1.68", default-features = false, features = [
+  "afc", "house_arrest", "installation_proxy", "remote_pairing", "ring", "rsd", "tcp", "tunnel_tcp_stack",
+] }
+isideload = { version = "0.6.0", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
+apple-codesign-quick = "0.1.0"
+rsa = "0.9"
+x509-cert = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "fs", "io-util", "sync"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+plist = "1"
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[patch.crates-io]
+isideload = { path = "../vendor/isideload" }
