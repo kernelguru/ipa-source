@@ -221,8 +221,8 @@ struct InstallSheet: View {
         }
         options = app.sign_options ?? model.signInfo?.defaults ?? SignOptions()
         // schon installiert: gleiche Bundle-ID vorschlagen, sonst entstünde eine zweite Kopie
-        let store = InstalledStore.shared
-        bundleID = store.apps.filter { $0.app_id == app.id }.compactMap { store.records[$0.bundle_id]?.bundleID }.first ?? ""
+        let inst = InstalledStore.shared
+        bundleID = inst.apps.filter { $0.app_id == app.id }.compactMap { inst.records[$0.bundle_id]?.bundleID }.first ?? ""
         pickIdentity()
         if model.signInfo == nil {
             Task {
