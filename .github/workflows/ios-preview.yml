@@ -65,7 +65,7 @@ jobs:
             n=$1; shift
             xcrun simctl terminate $D com.kernelguru.ipasource 2>/dev/null || true
             xcrun simctl launch $D com.kernelguru.ipasource -demoServer http://127.0.0.1:18999 -demoToken "$T" -demoInstalled "$I" "$@"
-            sleep ${WAIT:-9}
+            sleep ${WAIT:-7}
             xcrun simctl io $D screenshot shots/$n.png
           }
           WAIT=30 shot warmup
@@ -76,6 +76,13 @@ jobs:
           shot light-install -demoScreen install
           xcrun simctl spawn $D log show --last 10m --predicate 'process == "IPASource" AND messageType == fault' | tail -40 > shots/faults.txt || true
           cp server.log shots/
+      - name: Kleine Bilder ins Log
+        run: |
+          for f in shots/*.png; do
+            sips -Z 1000 -s format jpeg -s formatOptions 60 "$f" --out s.jpg >/dev/null
+            echo "@@IMG $(basename $f .png) $(base64 -i s.jpg | tr -d '\n')"
+          done
+          tail -c 1500 shots/server.log; head -c 3000 shots/faults.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
