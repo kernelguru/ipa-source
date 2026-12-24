@@ -22,57 +22,60 @@ struct OnDeviceView: View {
 
     var body: some View {
         List {
-            vpnSection
-            if let p = store.pairing { pairedSection(p) } else { pairSection }
-            if let pin = od.pin {
-                Section("PIN") {
-                    Text(pin).font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
-                        .frame(maxWidth: .infinity).textSelection(.enabled)
-                    Text("Diese PIN am iPhone im Koppeln-Dialog eingeben. Sie kommt auch als Mitteilung.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            if od.needPin {
-                Section("Code vom Gerät") {
-                    HStack {
-                        TextField("Code", text: $pinInput).keyboardType(.numberPad).font(.title3.monospacedDigit())
-                        Button("Koppeln") { od.submitPin(pinInput.filter(\.isNumber)); pinInput = "" }
-                            .buttonStyle(.borderedProminent).disabled(pinInput.filter(\.isNumber).count < 4)
+            Group {
+                vpnSection
+                if let p = store.pairing { pairedSection(p) } else { pairSection }
+                if let pin = od.pin {
+                    Section("PIN") {
+                        Text(pin).font(.system(size: 44, weight: .bold, design: .rounded).monospacedDigit())
+                            .frame(maxWidth: .infinity).textSelection(.enabled)
+                        Text("Diese PIN am iPhone im Koppeln-Dialog eingeben. Sie kommt auch als Mitteilung.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-            }
-            Section {
-                NavigationLink { LocalCertsView() } label: {
-                    LabeledContent { Text("\(store.certs.count)") } label: { Label("Zertifikate auf dem iPhone", systemImage: "signature") }
+                if od.needPin {
+                    Section("Code vom Gerät") {
+                        HStack {
+                            TextField("Code", text: $pinInput).keyboardType(.numberPad).font(.title3.monospacedDigit())
+                            Button("Koppeln") { od.submitPin(pinInput.filter(\.isNumber)); pinInput = "" }
+                                .buttonStyle(.borderedProminent).disabled(pinInput.filter(\.isNumber).count < 4)
+                        }
+                    }
                 }
-                Button { importIPA = true } label: { Label("IPA aus Dateien installieren", systemImage: "square.and.arrow.down.on.square") }
-                    .disabled(store.pairing == nil && store.certs.isEmpty)
-            } header: { Text("Signieren & Installieren") } footer: {
-                Text("Apps aus der Bibliothek installierst du über „Installieren“ › „Dieses iPhone“.")
-            }
-            if let busy = od.busy {
                 Section {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text(busy).font(.callout)
-                        Spacer()
-                        Button("Stopp") { od.cancel() }.font(.callout)
+                    NavigationLink { LocalCertsView() } label: {
+                        LabeledContent { Text("\(store.certs.count)") } label: { Label("Zertifikate auf dem iPhone", systemImage: "signature") }
                     }
-                    if let p = od.progress { ProgressView(value: p) }
+                    Button { importIPA = true } label: { Label("IPA aus Dateien installieren", systemImage: "square.and.arrow.down.on.square") }
+                        .disabled(store.pairing == nil && store.certs.isEmpty)
+                } header: { Text("Signieren & Installieren") } footer: {
+                    Text("Apps aus der Bibliothek installierst du dort über „Installieren“.")
+                }
+                if let busy = od.busy {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(busy).font(.callout)
+                            Spacer()
+                            Button("Stopp") { od.cancel() }.font(.callout)
+                        }
+                        if let p = od.progress { ProgressView(value: p) }
+                    }
+                }
+                if let e = od.lastError {
+                    Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout).textSelection(.enabled) }
+                }
+                if !od.log.isEmpty {
+                    Section("Verlauf") {
+                        ForEach(Array(od.log.enumerated()), id: \.offset) { _, l in
+                            Text(l).font(.footnote.monospaced()).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
-            if let e = od.lastError {
-                Section { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout).textSelection(.enabled) }
-            }
-            if !od.log.isEmpty {
-                Section("Verlauf") {
-                    ForEach(Array(od.log.enumerated()), id: \.offset) { _, l in
-                        Text(l).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                    }
-                }
-            }
+            .glassRows()
         }
-        .listStyle(.insetGrouped)
+        .glassForm()
         .navigationTitle("Dieses iPhone")
         .task { await vpn.load() }
         .sheet(isPresented: $showTargets) { targetSheet }
@@ -167,23 +170,27 @@ struct OnDeviceView: View {
     private var targetSheet: some View {
         NavigationStack {
             List {
-                if targets.isEmpty {
-                    Text("Keine passende App gefunden (StikDebug, SideStore, LiveContainer, Feather …).").foregroundStyle(.secondary)
-                }
-                ForEach(targets) { t in
-                    Button {
-                        if selected.contains(t.id) { selected.remove(t.id) } else { selected.insert(t.id) }
-                    } label: {
-                        HStack {
-                            Image(systemName: selected.contains(t.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
-                            VStack(alignment: .leading) {
-                                Text(t.name).foregroundStyle(.primary)
-                                Text("\(t.bundleID) · Documents/\(t.path)").font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if targets.isEmpty {
+                        Text("Keine passende App gefunden (StikDebug, SideStore, LiveContainer, Feather …).").foregroundStyle(.secondary)
+                    }
+                    ForEach(targets) { t in
+                        Button {
+                            if selected.contains(t.id) { selected.remove(t.id) } else { selected.insert(t.id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: selected.contains(t.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
+                                VStack(alignment: .leading) {
+                                    Text(t.name).foregroundStyle(.primary)
+                                    Text("\(t.bundleID) · Documents/\(t.path)").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
                 }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Kopieren in …")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -233,26 +240,30 @@ struct LocalCertsView: View {
 
     var body: some View {
         List {
-            if store.certs.isEmpty {
-                Text("Noch kein Zertifikat. Füge eine .p12-Datei mit Passwort und das passende .mobileprovision hinzu.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(store.certs) { c in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(c.name).font(.body.weight(.medium))
-                    Text(c.team).font(.caption).foregroundStyle(.secondary)
-                    Text("Profil „\(c.profileName)“ · \(c.appID)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    HStack(spacing: 6) {
-                        if let e = c.profileExpires {
-                            Badge(text: e < Date() ? "abgelaufen" : "bis \(e.formatted(date: .abbreviated, time: .omitted))",
-                                  color: e < Date() ? .red : .green)
-                        }
-                        if c.hasNetworkExtension { Badge(text: "VPN-Recht", color: .purple) }
-                    }
+            Group {
+                if store.certs.isEmpty {
+                    Text("Noch kein Zertifikat. Füge eine .p12-Datei mit Passwort und das passende .mobileprovision hinzu.")
+                        .foregroundStyle(.secondary)
                 }
-                .swipeActions { Button(role: .destructive) { store.deleteCert(c) } label: { Label("Löschen", systemImage: "trash") } }
+                ForEach(store.certs) { c in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(c.name).font(.body.weight(.medium))
+                        Text(c.team).font(.caption).foregroundStyle(.secondary)
+                        Text("Profil „\(c.profileName)“ · \(c.appID)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 6) {
+                            if let e = c.profileExpires {
+                                Badge(text: e < Date() ? "abgelaufen" : "bis \(e.formatted(date: .abbreviated, time: .omitted))",
+                                      color: e < Date() ? .red : .green)
+                            }
+                            if c.hasNetworkExtension { Badge(text: "VPN-Recht", color: .purple) }
+                        }
+                    }
+                    .swipeActions { Button(role: .destructive) { store.deleteCert(c) } label: { Label("Löschen", systemImage: "trash") } }
+                }
             }
+            .glassRows()
         }
+        .glassForm()
         .navigationTitle("Zertifikate")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { showAdd = true } label: { Image(systemName: "plus") } } }
         .sheet(isPresented: $showAdd) { AddLocalCertSheet() }
@@ -272,19 +283,23 @@ struct AddLocalCertSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Button { picking = .p12 } label: {
-                        LabeledContent("Zertifikat (.p12)", value: p12?.lastPathComponent ?? "auswählen")
+                Group {
+                    Section {
+                        Button { picking = .p12 } label: {
+                            LabeledContent("Zertifikat (.p12)", value: p12?.lastPathComponent ?? "auswählen")
+                        }
+                        SecureField("Passwort", text: $password)
+                        Button { picking = .profile } label: {
+                            LabeledContent("Profil (.mobileprovision)", value: profile?.lastPathComponent ?? "auswählen")
+                        }
+                    } footer: {
+                        Text("Wie bei Feather. Das Passwort liegt im Schlüsselbund dieses iPhones.")
                     }
-                    SecureField("Passwort", text: $password)
-                    Button { picking = .profile } label: {
-                        LabeledContent("Profil (.mobileprovision)", value: profile?.lastPathComponent ?? "auswählen")
-                    }
-                } footer: {
-                    Text("Wie bei Feather. Das Passwort liegt im Schlüsselbund dieses iPhones.")
+                    if let error { Section { Text(error).foregroundStyle(.red) } }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Zertifikat hinzufügen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -328,27 +343,42 @@ struct InstallFileSheet: View {
     @State private var certID: String?
     @State private var delivery: OnDevice.Delivery = .direct
     @State private var done = false
+    @State private var options = SignOptions()
+    @State private var bundleID = ""
+    @State private var icon: Data?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section { LabeledContent("Datei", value: file.lastPathComponent) }
-                Section("Signieren") {
-                    Picker("Zertifikat", selection: $certID) {
-                        Text("Nicht signieren (schon signiert)").tag(String?.none)
-                        ForEach(store.certs) { Text($0.name).tag(String?.some($0.id)) }
+                Group {
+                    Section { LabeledContent("Datei", value: file.lastPathComponent) }
+                    Section("Signieren") {
+                        Picker("Zertifikat", selection: $certID) {
+                            Text("Nicht signieren (schon signiert)").tag(String?.none)
+                            ForEach(store.certs) { Text($0.name).tag(String?.some($0.id)) }
+                        }
                     }
-                }
-                DeliveryPicker(delivery: $delivery)
-                if let b = od.busy {
-                    Section {
-                        HStack { ProgressView(); Text(b) }
-                        if let p = od.progress { ProgressView(value: p) }
+                    if certID != nil {
+                        Section {
+                            NavigationLink { FileOptions(options: $options, bundleID: $bundleID, icon: $icon) } label: {
+                                LabeledContent("Optionen und Tweaks", value: model.signInfo?.summary(options) ?? "–")
+                            }
+                            .disabled(model.signInfo == nil)
+                        }
                     }
+                    DeliveryPicker(delivery: $delivery)
+                    if let b = od.busy {
+                        Section {
+                            HStack { ProgressView(); Text(b) }
+                            if let p = od.progress { ProgressView(value: p) }
+                        }
+                    }
+                    if let e = od.lastError { Section { Text(e).foregroundStyle(.red) } }
+                    if done { Section { Label("Fertig", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } }
                 }
-                if let e = od.lastError { Section { Text(e).foregroundStyle(.red) } }
-                if done { Section { Label("Fertig", systemImage: "checkmark.circle.fill").foregroundStyle(.green) } }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Installieren")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -357,14 +387,28 @@ struct InstallFileSheet: View {
                     Button("Start") {
                         Task {
                             let s: OnDevice.Signing = store.certs.first { $0.id == certID }.map { OnDevice.Signing.local($0) } ?? OnDevice.Signing.unsigned
-                            done = await od.install(file: file, signing: s, delivery: delivery, api: model.api) { openURL($0) }
+                            let r = OnDevice.Request(signing: s, delivery: delivery, options: options, bundleID: bundleID, icon: icon)
+                            done = await od.install(file: file, request: r, api: model.api) { openURL($0) }
                         }
                     }
                     .disabled(od.busy != nil || (delivery == .direct && store.pairing == nil))
                 }
             }
-            .onAppear { certID = certID ?? store.certs.first?.id }
+            .onAppear {
+                certID = certID ?? store.certs.first?.id
+                if options.values.isEmpty { options = model.signInfo?.defaults ?? SignOptions() }
+            }
         }
+    }
+}
+
+/// Optionen für eine einzelne Datei: ohne Bibliothekseintrag, aber mit Name, Icon und Tweaks.
+private struct FileOptions: View {
+    @Binding var options: SignOptions
+    @Binding var bundleID: String
+    @Binding var icon: Data?
+    var body: some View {
+        SignOptionsView(options: $options, bundleID: $bundleID, icon: $icon, single: true, allowIcon: true)
     }
 }
 

@@ -1,0 +1,84 @@
+name: iOS preview
+# App im Simulator gegen einen echten Server mit Beispieldaten starten und Bildschirmfotos machen
+
+on:
+  push:
+    branches: ["preview/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: ${{ vars.IOS_RUNNER || 'macos-15-intel' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            helpers/ipas-core
+            helpers/ipas-tweak
+      - name: Kern für den Simulator
+        run: |
+          case "$(uname -m)" in arm64) T=aarch64-apple-ios-sim;; *) T=x86_64-apple-ios;; esac
+          rustup target add $T
+          (cd helpers/ipas-core && IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release --target $T)
+          cp helpers/ipas-core/target/$T/release/libipascore.a ios-app/Core/
+          (cd helpers/ipas-tweak && cargo build --release)
+      - name: App bauen
+        run: |
+          brew install xcodegen
+          cd ios-app && xcodegen generate --spec project.yml
+          set -o pipefail
+          xcodebuild build -project IPASource.xcodeproj -scheme IPASource -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|warning: .*(Views|OnDevice|App/)|BUILD" | sort -u
+      - name: Server und Bildschirmfotos
+        run: |
+          pip install -r requirements.txt
+          export DATA_DIR=$RUNNER_TEMP/data ADMIN_USER=admin ADMIN_PASSWORD=password123
+          export IPAS_TWEAK_BIN=$PWD/helpers/ipas-tweak/target/release/ipas-tweak
+          python ios-app/preview/seed.py
+          python -m uvicorn app.main:app --port 18999 > server.log 2>&1 &
+          sleep 6
+          T=$(curl -s -X POST localhost:18999/api/v1/auth/token -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"password123"}' | python -c "import json,sys;print(json.load(sys.stdin)['token'])")
+          I='[{"bundle_id":"de.klemenz.netzvogel","name":"Netzvogel","version":"0.1.5","build":"28"},{"bundle_id":"com.kernelguru.pangolinadmin","name":"Pangolin Admin","version":"0.1.0","build":"12"},{"bundle_id":"com.kernelguru.shellwave","name":"Shellwave","version":"2.3.0","build":"58"},{"bundle_id":"com.stik.sj.AB12CD34EF","name":"StikDebug","version":"2.4.1","build":"2"},{"bundle_id":"net.whatsapp","name":"WhatsApp","version":"26.40","build":"1"}]'
+          xcrun simctl list devices available | grep iPhone
+          D=$(xcrun simctl list devices available | grep -E "iPhone 17( Pro)? \(" | tail -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot $D && xcrun simctl bootstatus $D -b
+          xcrun simctl ui $D appearance dark
+          xcrun simctl status_bar $D override --time 9:41 --batteryState charged --batteryLevel 100
+          xcrun simctl install $D ios-app/build/Build/Products/Debug-iphonesimulator/IPASource.app
+          mkdir shots
+          shot() { # name, args…
+            n=$1; shift
+            xcrun simctl terminate $D com.kernelguru.ipasource 2>/dev/null || true
+            xcrun simctl launch $D com.kernelguru.ipasource -demoServer http://127.0.0.1:18999 -demoToken "$T" -demoInstalled "$I" "$@"
+            sleep ${WAIT:-9}
+            xcrun simctl io $D screenshot shots/$n.png
+          }
+          WAIT=30 shot warmup
+          for t in overview library installed devices more; do shot tab-$t -demoTab $t; done
+          for s in app install options ondevice sources login; do shot $s -demoScreen $s; done
+          xcrun simctl ui $D appearance light
+          shot light-overview -demoTab overview
+          shot light-install -demoScreen install
+          xcrun simctl spawn $D log show --last 10m --predicate 'process == "IPASource" AND messageType == fault' | tail -40 > shots/faults.txt || true
+          cp server.log shots/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          retention-days: 7

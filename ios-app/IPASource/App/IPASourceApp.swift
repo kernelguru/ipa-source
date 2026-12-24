@@ -9,17 +9,35 @@ struct IPASourceApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            root
                 .environmentObject(model)
                 .onOpenURL { model.handleOpen($0) }
         }
         .onChange(of: phase) { _, new in
-            if new == .active { Task { await model.reload() } }
+            if new == .active {
+                Task {
+                    await model.reload()
+                    // bei laufendem VPN kostet der Abgleich der installierten Apps nichts
+                    if VPN.shared.isOn, DeviceStore.shared.pairing != nil, let api = model.api {
+                        await InstalledStore.shared.refresh(api: api)
+                    }
+                }
+            }
             if new == .background { BackgroundRefresh.schedule() }
         }
         .backgroundTask(.appRefresh(BackgroundRefresh.identifier)) {
             await BackgroundRefresh.run()
         }
+    }
+}
+
+extension IPASourceApp {
+    @ViewBuilder private var root: some View {
+        #if DEBUG
+        if let s = Demo.screen { DemoScreen(name: s) } else { RootView() }
+        #else
+        RootView()
+        #endif
     }
 }
 
@@ -37,28 +55,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var tab: Tab = .overview
+    @ObservedObject private var installed = InstalledStore.shared
+    #if DEBUG
+    @State private var tab = Demo.value("demoTab").flatMap(Tab.init(rawValue:)) ?? .overview
+    #else
+    @State private var tab = Tab.overview
+    #endif
 
-    enum Tab { case overview, library, appleid, devices, settings }
+    enum Tab: String { case overview, library, installed, devices, more }
 
     var body: some View {
         TabView(selection: $tab) {
-            OverviewView(tab: $tab)
-                .tabItem { Label("Übersicht", systemImage: "gauge.with.dots.needle.67percent") }
-                .tag(Tab.overview)
-            LibraryView()
-                .tabItem { Label("Bibliothek", systemImage: "square.stack.3d.up") }
-                .tag(Tab.library)
-            SideloadsView()
-                .tabItem { Label("Apple-ID", systemImage: "person.badge.clock") }
-                .tag(Tab.appleid)
-            DevicesView()
-                .tabItem { Label("Geräte", systemImage: "iphone.and.arrow.forward") }
-                .tag(Tab.devices)
-            SettingsView()
-                .tabItem { Label("Mehr", systemImage: "ellipsis.circle") }
-                .tag(Tab.settings)
+            SwiftUI.Tab("Übersicht", systemImage: "gauge.with.dots.needle.67percent", value: Tab.overview) { OverviewView(tab: $tab) }
+            SwiftUI.Tab("Bibliothek", systemImage: "square.stack.3d.up", value: Tab.library) { LibraryView() }
+            SwiftUI.Tab("Installiert", systemImage: "arrow.down.app", value: Tab.installed) { InstalledView() }
+                .badge(installed.updates.count)
+            SwiftUI.Tab("Geräte", systemImage: "iphone.and.arrow.forward", value: Tab.devices) { DevicesView() }
+            SwiftUI.Tab("Mehr", systemImage: "ellipsis", value: Tab.more) { SettingsView() }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
         .sheet(isPresented: Binding(get: { model.needsLogin }, set: { model.needsLogin = $0 })) {
             LoginView().interactiveDismissDisabled(!model.isConfigured)
         }

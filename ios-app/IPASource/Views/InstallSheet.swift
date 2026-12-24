@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Einen Build installieren: per Apple-ID (WLAN/USB/Safari), mit eigenem Zertifikat (Safari)
-/// oder aufs Apple TV (Apple-ID oder eigenes Zertifikat).
+/// Einen Build installieren: Ziel wählen, Signatur wählen, los.
 struct InstallSheet: View {
     let app: AppItem
     let build: Build
@@ -10,218 +9,259 @@ struct InstallSheet: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-
-    enum Method: String, CaseIterable, Identifiable {
-        case appleID, cert, onDevice
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .appleID: return "Apple-ID"
-            case .cert: return "Zertifikat"
-            case .onDevice: return "Dieses iPhone"
-            }
-        }
-    }
-
-    @State private var method: Method = .appleID
-    @State private var accountID: Int?
-    @State private var certID: Int?
-    @State private var target = AppleTarget()
-    @State private var tvPairingID: Int?
-    @State private var autoRefresh = true
-    @State private var busy = false
-    @State private var status: String?
-    @State private var error: String?
-    @State private var job: JobHandle?
-    @State private var odSigning = "local:"
-    @State private var delivery: OnDevice.Delivery = .direct
     @ObservedObject private var od = OnDevice.shared
     @ObservedObject private var store = DeviceStore.shared
 
+    enum Target: String { case direct, safari, server, tv }
+
+    @State private var target: Target = .direct
+    @State private var identity = ""            // "local:…", "server:3", "apple:1"
+    @State private var devicePairing: Int?
+    @State private var usb = false
+    @State private var autoRefresh = true
+    @State private var options = SignOptions()
+    @State private var bundleID = ""
+    @State private var icon: Data?
+    @State private var busy = false
+    @State private var error: String?
+    @State private var job: JobHandle?
+    @State private var prepared = false
+
     private var isTV: Bool { build.isTV || app.isTV }
-    private var usableCerts: [Cert] {
-        model.certs.filter { c in !(c.expired ?? false) && (isTV ? c.supportsTV : c.supportsIOS) }
+    private var isApple: Bool { identity.hasPrefix("apple:") }
+    private var serverCerts: [Cert] {
+        model.certs.filter { !($0.expired ?? false) && (isTV ? $0.supportsTV : $0.supportsIOS) }
+    }
+    private var localCerts: [DeviceStore.LocalCert] { store.certs.filter { ($0.profileExpires ?? .distantFuture) > Date() } }
+
+    /// Womit sich für das gewählte Ziel signieren lässt.
+    private var identities: [(key: String, symbol: String, title: String, subtitle: String)] {
+        var out: [(String, String, String, String)] = []
+        if target == .direct || target == .safari {
+            out += localCerts.map { ("local:\($0.id)", "iphone", $0.name, "Zertifikat auf dem iPhone") }
+        }
+        if target != .server { out += serverCerts.map { ("server:\($0.id)", "server.rack", $0.name, "Zertifikat auf dem Server") } }
+        if target != .direct { out += model.accounts.map { ("apple:\($0.id)", "apple.logo", $0.email, "Apple-ID · 7 Tage gültig") } }
+        return out
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        AppIconView(url: model.resolve(app.icon), size: 44, tv: isTV)
-                        VStack(alignment: .leading) {
-                            Text(app.name).font(.headline)
-                            Text(build.versionText).font(.caption).foregroundStyle(.secondary)
-                        }
+            GlassScreen {
+                header
+                GlassHeader("Ziel", "scope")
+                targets
+                GlassHeader("Signieren mit", "signature")
+                signers
+                NavigationLink {
+                    SignOptionsView(options: $options, bundleID: $bundleID, icon: $icon, app: app, build: build,
+                                    appleID: isApple, allowIcon: identity.hasPrefix("local:"))
+                } label: {
+                    GlassCard {
+                        GlassRow(symbol: "slider.horizontal.3", title: "Optionen und Tweaks", subtitle: optionSummary)
                     }
                 }
-
-                Section {
-                    Picker("Signieren mit", selection: $method) {
-                        ForEach(Method.allCases.filter { !(isTV && $0 == .onDevice) }) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                } footer: {
-                    Text(method == .appleID
-                         ? "Kostenlose Apple-ID: 7 Tage gültig, höchstens 3 Apps gleichzeitig. ipa-source erneuert automatisch."
-                         : method == .cert
-                         ? "Mit deinem eigenen Zertifikat signiert der Server (zsign). Gültig, solange Zertifikat und Profil gültig sind."
-                         : "Signieren und installieren direkt auf diesem iPhone – mit einem Zertifikat auf dem iPhone oder auf dem Server.")
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+                .disabled(model.signInfo == nil)
+                if let e = error ?? (od.busy == nil ? od.lastError : nil) {
+                    GlassCard(tint: .red) { Label(e, systemImage: "exclamationmark.triangle").font(.callout).textSelection(.enabled) }
                 }
-
-                if isTV {
-                    Section {
-                        if model.appleTVs.isEmpty {
-                            Text("Kein Apple TV gekoppelt – unter „Geräte“ koppeln.").foregroundStyle(.secondary)
-                        } else {
-                            Picker("Apple TV", selection: $tvPairingID) {
-                                ForEach(model.appleTVs) { d in Text(d.title).tag(Int?.some(d.pairing_id)) }
-                            }
-                        }
-                    } header: { Text("Ziel") } footer: {
-                        Text("Installation per WLAN. Das Apple TV muss eingeschaltet sein.")
-                    }
-                }
-
-                switch method {
-                case .appleID:
-                    AccountPicker(accountID: $accountID)
-                    if !isTV { AppleTargetSection(target: $target, allowTV: false) }
-                    if isTV || target.via != "safari" {
-                        Toggle("Automatisch erneuern", isOn: $autoRefresh)
-                    }
-                case .onDevice:
-                    Section {
-                        Picker("Zertifikat", selection: $odSigning) {
-                            ForEach(store.certs) { Text("\($0.name) (iPhone)").tag("local:\($0.id)") }
-                            ForEach(usableCerts) { Text("\($0.name) (Server)").tag("server:\($0.id)") }
-                        }
-                        if store.certs.isEmpty {
-                            NavigationLink("Zertifikat auf dem iPhone hinzufügen") { LocalCertsView() }
-                        }
-                    } header: { Text("Signieren") }
-                    DeliveryPicker(delivery: $delivery)
-                    if let b = od.busy {
-                        Section {
-                            HStack { ProgressView(); Text(b).font(.callout) }
-                            if let p = od.progress { ProgressView(value: p) }
-                        }
-                    }
-                    if let e = od.lastError { Section { Text(e).foregroundStyle(.red).font(.callout) } }
-                case .cert:
-                    Section {
-                        if usableCerts.isEmpty {
-                            Text(isTV ? "Kein gültiges Zertifikat mit tvOS-Profil hinterlegt." : "Kein gültiges Zertifikat hinterlegt – im Web-Admin unter „Signieren“ hinzufügen.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Picker("Zertifikat", selection: $certID) {
-                                ForEach(usableCerts) { c in
-                                    Text(c.name + (c.is_default == true ? " (Standard)" : "")).tag(Int?.some(c.id))
-                                }
-                            }
-                            if let c = usableCerts.first(where: { $0.id == certID }), let exp = APIDate.parse(c.profile_expires) {
-                                LabeledContent("Profil gültig bis", value: exp.formatted(date: .abbreviated, time: .omitted))
-                            }
-                        }
-                    } header: { Text("Zertifikat") } footer: {
-                        if !isTV { Text("Nach dem Signieren öffnet sich die Installation per Safari.") }
-                    }
-                    if !model.zsignAvailable {
-                        Section { Label("zsign fehlt im Server-Image.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                    }
-                }
-
-                if let status { Section { HStack { ProgressView(); Text(status) } } }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
             }
             .navigationTitle("Installieren")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Start") { Task { await start() } }.disabled(busy || !canStart)
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("Schließen", systemImage: "xmark") { dismiss() } }
             }
-            .onAppear(perform: preselect)
+            .safeAreaInset(edge: .bottom) { action }
+            .onAppear(perform: prepare)
+            .onChange(of: target) { pickIdentity() }
             .sheet(item: $job, onDismiss: { dismiss() }) { h in
                 JobSheet(handle: h) { _ in Task { await model.loadApple() } }
             }
         }
     }
 
-    private var canStart: Bool {
-        switch method {
-        case .appleID:
-            guard accountID != nil else { return false }
-            return isTV ? tvPairingID != nil : target.isValid
-        case .cert:
-            return certID != nil && (!isTV || tvPairingID != nil)
-        case .onDevice:
-            return odSigningValue != nil && od.busy == nil && (delivery == .safari || store.pairing != nil)
+    private var header: some View {
+        HStack(spacing: 14) {
+            AppIconView(url: model.resolve(app.icon), size: 58, tv: isTV)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.name).font(.title3.bold())
+                Text([build.versionText, build.size.map { $0.byteString }].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var targets: some View {
+        GlassCard {
+            VStack(spacing: 16) {
+                if isTV {
+                    if model.appleTVs.isEmpty {
+                        Text("Kein Apple TV gekoppelt – unter „Geräte“ koppeln.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(model.appleTVs) { d in
+                        Button { devicePairing = d.pairing_id } label: {
+                            ChoiceRow(symbol: "appletv", title: d.title, subtitle: "per WLAN, muss eingeschaltet sein", selected: devicePairing == d.pairing_id)
+                        }
+                    }
+                } else {
+                    Button { target = .direct } label: {
+                        ChoiceRow(symbol: "iphone.gen3", title: "Dieses iPhone",
+                                  subtitle: store.pairing == nil ? "erst unter „Geräte“ koppeln" : "direkt über das eingebaute VPN", selected: target == .direct)
+                    }
+                    .disabled(store.pairing == nil)
+                    Button { target = .safari } label: {
+                        ChoiceRow(symbol: "safari", title: "Per Safari", subtitle: "ohne Pairing, iOS fragt nach", selected: target == .safari)
+                    }
+                    if !model.accounts.isEmpty {
+                        Button { target = .server } label: {
+                            ChoiceRow(symbol: "server.rack", title: "Über den Server", subtitle: "Apple-ID per WLAN oder USB", selected: target == .server)
+                        }
+                    }
+                    if needsDevice {
+                        Divider()
+                        Picker("Gerät", selection: $devicePairing) {
+                            ForEach(model.iPhones) { Text($0.title).tag(Int?.some($0.pairing_id)) }
+                        }
+                        if target == .server {
+                            Picker("Weg", selection: $usb) { Text("WLAN").tag(false); Text("USB").tag(true) }.pickerStyle(.segmented)
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 
-    private var odSigningValue: OnDevice.Signing? {
-        if odSigning.hasPrefix("local:"), let c = store.certs.first(where: { "local:\($0.id)" == odSigning }) { return .local(c) }
-        if odSigning.hasPrefix("server:"), let id = Int(odSigning.dropFirst(7)) { return .server(id) }
-        return nil
+    /// Apple-ID-Signaturen gelten für ein bestimmtes, dem Server bekanntes Gerät.
+    private var needsDevice: Bool { isApple && !isTV }
+
+    @ViewBuilder private var signers: some View {
+        GlassCard {
+            VStack(spacing: 16) {
+                if identities.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(isTV ? "Weder Apple-ID noch Zertifikat mit tvOS-Profil hinterlegt."
+                             : "Noch kein Zertifikat. Füge eins auf dem iPhone hinzu oder im Web-Admin unter „Signieren“.")
+                            .foregroundStyle(.secondary)
+                        if !isTV { NavigationLink("Zertifikat hinzufügen") { LocalCertsView() }.buttonStyle(.glass) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(identities, id: \.key) { i in
+                    Button { identity = i.key } label: {
+                        ChoiceRow(symbol: i.symbol, title: i.title, subtitle: i.subtitle, selected: identity == i.key)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if isApple && target != .safari {
+                    Divider()
+                    Toggle("Automatisch erneuern", isOn: $autoRefresh)
+                }
+            }
+        }
     }
 
-    private func preselect() {
-        accountID = accountID ?? model.accounts.first?.id
-        target.preselect(model.iPhones)
-        tvPairingID = tvPairingID ?? model.appleTVs.first?.pairing_id
-        certID = certID ?? (usableCerts.first(where: { $0.is_default == true }) ?? usableCerts.first)?.id
-        if model.accounts.isEmpty && !usableCerts.isEmpty { method = .cert }
-        if let c = store.certs.first { odSigning = "local:\(c.id)" }
-        else if let c = usableCerts.first { odSigning = "server:\(c.id)" }
+    private var optionSummary: String {
+        guard let info = model.signInfo else { return "Server ab Version 0.13 nötig" }
+        var parts = [info.summary(options, appleID: isApple)]
+        if !isApple, !bundleID.isEmpty { parts.append("eigene Bundle-ID") }
+        if icon != nil, identity.hasPrefix("local:") { parts.append("eigenes Icon") }
+        if parts.count > 1, parts[0] == "Keine" { parts.removeFirst() }
+        return parts.joined(separator: ", ")
+    }
+
+    private var action: some View {
+        VStack(spacing: 10) {
+            if let b = od.busy {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(b).font(.callout).lineLimit(2)
+                    Spacer()
+                    if let p = od.progress { Text("\(Int(p * 100)) %").font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+                ProgressView(value: od.progress ?? 0).opacity(od.progress == nil ? 0 : 1)
+            } else {
+                Button { Task { await start() } } label: {
+                    if busy { ProgressView() } else { Label("Installieren", systemImage: "arrow.down.circle.fill") }
+                }
+                .primaryAction()
+                .disabled(busy || !canStart)
+            }
+        }
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+    }
+
+    private var canStart: Bool {
+        guard identities.contains(where: { $0.key == identity }) else { return false }
+        if isTV || needsDevice { return devicePairing != nil }
+        return target != .direct || store.pairing != nil
+    }
+
+    private func prepare() {
+        guard !prepared else { return }
+        prepared = true
+        od.lastError = nil
+        if isTV {
+            target = .tv
+            devicePairing = model.appleTVs.first?.pairing_id
+        } else {
+            let last = UserDefaults.standard.string(forKey: "installTarget").flatMap(Target.init(rawValue:)) ?? .direct
+            target = last == .direct && store.pairing == nil ? .safari : last == .server && model.accounts.isEmpty ? .safari : last
+            devicePairing = (model.iPhones.first { $0.udid == store.pairing?.udid } ?? model.iPhones.first)?.pairing_id
+        }
+        options = app.sign_options ?? model.signInfo?.defaults ?? SignOptions()
+        pickIdentity()
+        if model.signInfo == nil { Task { await model.loadSignInfo() } }
+    }
+
+    private func pickIdentity() {
+        let keys = identities.map(\.key)
+        guard !keys.contains(identity) else { return }
+        let last = UserDefaults.standard.string(forKey: "installIdentity") ?? ""
+        identity = keys.contains(last) ? last : keys.first ?? ""
+    }
+
+    private var appleOptions: SignOptions {
+        options.only(Set((model.signInfo?.options ?? []).filter { $0.apple_id == true }.map(\.key)))
     }
 
     private func start() async {
         guard let api = model.api else { return }
         busy = true
         error = nil
-        defer { busy = false; status = nil }
+        defer { busy = false }
+        if !isTV { UserDefaults.standard.set(target.rawValue, forKey: "installTarget") }
+        UserDefaults.standard.set(identity, forKey: "installIdentity")
+        let id = Int(identity.split(separator: ":").last ?? "") ?? 0
         do {
-            switch (method, isTV) {
-            case (.appleID, true):
-                let id = try await api.appleTVInstall(build: build.id, pairingID: tvPairingID ?? 0, account: accountID, autoRefresh: autoRefresh)
-                job = JobHandle(id: id, kind: .apple, title: app.name)
-            case (.cert, true):
-                let id = try await api.appleTVInstall(build: build.id, pairingID: tvPairingID ?? 0, cert: certID)
-                job = JobHandle(id: id, kind: .apple, title: app.name)
-            case (.appleID, false):
-                let id = try await api.appleInstall(account: accountID ?? 0, pairingID: target.pairingID ?? 0, udid: target.manualUDID,
-                                                    source: SideloadSource(kind: "build", build_id: build.id),
-                                                    via: target.via, autoRefresh: autoRefresh)
-                job = JobHandle(id: id, kind: .apple, title: app.name, openOTA: target.via == "safari")
-            case (.cert, false):
-                try await signAndOpen(api)
-            case (.onDevice, _):
-                guard let sig = odSigningValue else { return }
-                let ok = await od.install(api: api, build: build, app: app, signing: sig, delivery: delivery) { openURL($0) }
-                if ok && delivery == .direct { dismiss() }
+            if isTV {
+                let j = try await api.appleTVInstall(build: build.id, pairingID: devicePairing ?? 0, account: isApple ? id : nil,
+                                                     cert: isApple ? nil : id, autoRefresh: autoRefresh,
+                                                     options: isApple ? appleOptions : options)
+                job = JobHandle(id: j, kind: .apple, title: app.name)
+            } else if isApple {
+                let via = target == .safari ? "safari" : usb ? "usb" : "wifi"
+                let j = try await api.appleInstall(account: id, pairingID: devicePairing ?? 0, udid: "",
+                                                   source: SideloadSource(kind: "build", build_id: build.id), via: via,
+                                                   autoRefresh: autoRefresh, options: appleOptions)
+                job = JobHandle(id: j, kind: .apple, title: app.name, openOTA: via == "safari")
+            } else if let signing = OnDevice.Signing.from(identity) {
+                let r = OnDevice.Request(signing: signing, delivery: target == .direct ? .direct : .safari, options: options,
+                                         bundleID: bundleID.trimmingCharacters(in: .whitespaces),
+                                         icon: identity.hasPrefix("local:") ? icon : nil)
+                let ok = await od.install(api: api, build: build, app: app, request: r) { openURL($0) }
+                if ok && target == .direct {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    dismiss()
+                }
             }
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    /// Eigenes Zertifikat: signieren lassen, warten, dann per Safari (itms-services) installieren.
-    private func signAndOpen(_ api: APIClient) async throws {
-        guard let certID else { return }
-        status = "Signiere …"
-        var s = try await api.sign(build: build.id, cert: certID)
-        while s.status == "wartet" || s.status == "läuft" {
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            s = try await api.signed(s.id)
-        }
-        guard s.status == "fertig" else { throw APIError.server(500, s.error ?? "Signieren fehlgeschlagen") }
-        guard s.ota_ready != false, let link = s.itms_url, let url = URL(string: link) else {
-            throw APIError.server(400, "Installation per Safari braucht HTTPS – Basis-URL des Servers prüfen.")
-        }
-        status = "Öffne Installation …"
-        openURL(url)
-        dismiss()
+        } catch { self.error = error.localizedDescription }
     }
 }

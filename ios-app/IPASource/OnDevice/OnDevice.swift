@@ -268,55 +268,144 @@ final class OnDevice: ObservableObject {
 
     // MARK: - Installieren
 
-    enum Signing: Equatable { case local(DeviceStore.LocalCert), server(Int), unsigned }
+    enum Signing: Equatable {
+        case local(DeviceStore.LocalCert), server(Int), unsigned
+
+        /// Kurzform zum Merken ("local:…", "server:3")
+        var key: String {
+            switch self {
+            case .local(let c): return "local:\(c.id)"
+            case .server(let id): return "server:\(id)"
+            case .unsigned: return ""
+            }
+        }
+        @MainActor static func from(_ key: String) -> Signing? {
+            if key.hasPrefix("server:"), let id = Int(key.dropFirst(7)) { return .server(id) }
+            return DeviceStore.shared.certs.first { "local:\($0.id)" == key }.map { .local($0) }
+        }
+    }
     enum Delivery: String { case direct, safari }
 
+    /// Optionen samt eigener Bundle-ID und Icon (Icon nur beim Signieren auf dem iPhone).
+    struct Request {
+        var signing: Signing
+        var delivery: Delivery
+        var options = SignOptions()
+        var bundleID = ""
+        var icon: Data?
+    }
+
+    private func workDir() throws -> URL {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ondevice", isDirectory: true)
+        try? FileManager.default.removeItem(at: tmp)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        return tmp
+    }
+
+    /// Optionen in das Format des Rust-Kerns übersetzen: Tweaks als Dateien bereitlegen.
+    private func coreOptions(_ r: Request, api: APIClient?, tmp: URL) async throws -> [String: Any] {
+        var o = r.options.json
+        for k in ["filepicker", "tweaks", "random_suffix"] { o[k] = nil }
+        var inject: [String] = []
+        if r.options.bool("filepicker"), let p = Bundle.main.path(forResource: "FilePickerFix", ofType: "dylib") { inject.append(p) }
+        for id in r.options.ids("tweaks") {
+            guard let api, let t = try await api.signOptions().tweaks.first(where: { $0.id == id }) else {
+                throw Core.Failure(message: "Ein ausgewählter Tweak ist nicht mehr auf dem Server.")
+            }
+            busy = "Lade Tweak \(t.name) …"
+            let dir = tmp.appendingPathComponent("tweak-\(id)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f = dir.appendingPathComponent(t.filename)
+            try await api.tweakFile(id).write(to: f)
+            inject.append(f.path)
+        }
+        if !inject.isEmpty { o["inject"] = inject }
+        if let e = Bundle.main.path(forResource: "ElleKit", ofType: "dylib") { o["ellekit_path"] = e }
+        if let icon = r.icon {
+            let f = tmp.appendingPathComponent("icon.png")
+            try icon.write(to: f)
+            o["icon"] = f.path
+        }
+        // nur die Hilfsbibliothek allein ist keine Änderung
+        if o.count == 1, o["ellekit_path"] != nil { return [:] }
+        return o
+    }
+
+    private func signLocally(_ ipa: URL, cert: DeviceStore.LocalCert, bundleID: String, request r: Request, api: APIClient?,
+                             tmp: URL) async throws -> (URL, [String: Any]) {
+        let opts = try await coreOptions(r, api: api, tmp: tmp)
+        busy = "Signiere auf dem iPhone …"
+        progress = nil
+        let ident = try store.identity(for: cert)
+        let out = tmp.appendingPathComponent("signed.ipa")
+        var args: [String: Any] = [
+            "ipa": ipa.path, "out": out.path, "key_der_b64": ident.keyDER.base64EncodedString(),
+            "cert_der_b64": ident.certDER.base64EncodedString(),
+            "chain_b64": ident.chainDER.map { $0.base64EncodedString() }.joined(separator: ","),
+            "profile_b64": ident.profile.base64EncodedString(), "options": opts,
+        ]
+        if !r.bundleID.isEmpty { args["bundle_id"] = r.bundleID }
+        else if r.options.bool("random_suffix"), !bundleID.isEmpty, let api {
+            args["bundle_id"] = "\(bundleID).\(try await api.signOptions().suffix)"
+        }
+        let res = try await Core.call("sign", args) { [weak self] ev in if let m = ev["message"] as? String { self?.note(m) } }
+        return (out, res)
+    }
+
     /// Lädt den Build, signiert ihn (lokal oder auf dem Server) und installiert ihn auf diesem iPhone.
-    func install(api: APIClient, build: Build, app: AppItem, signing: Signing, delivery: Delivery,
+    func install(api: APIClient, build: Build, app: AppItem, request r: Request,
                  openURL: @escaping (URL) -> Void) async -> Bool {
         begin("Bereite vor …")
         keepAlive()
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ondevice", isDirectory: true)
-        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         do {
+            let tmp = try workDir()
+            defer { if r.delivery == .direct { try? FileManager.default.removeItem(at: tmp) } }
             var ipa: URL
             var bundleID = app.bundle_id
-            switch signing {
+            var version = r.options.text("app_version").isEmpty ? (build.version ?? "1.0") : r.options.text("app_version")
+            switch r.signing {
             case .server(let certID):
                 busy = "Signiere auf dem Server …"
-                var s = try await api.sign(build: build.id, cert: certID)
+                var s = try await api.sign(build: build.id, cert: certID, options: r.options, bundleID: r.bundleID)
                 while s.status == "wartet" || s.status == "läuft" {
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                     s = try await api.signed(s.id)
                 }
-                guard s.status == "fertig", let link = s.download_url, let url = URL(string: link) else {
-                    throw Core.Failure(message: s.error ?? "Signieren fehlgeschlagen")
+                guard s.status == "fertig" else { throw Core.Failure(message: s.error ?? "Signieren fehlgeschlagen") }
+                if let b = s.bundle_id, !b.isEmpty { bundleID = b }
+                if r.delivery == .safari {
+                    // liegt fertig auf dem Server – kein Umweg über das iPhone nötig
+                    guard s.ota_ready != false, let link = s.itms_url, let url = URL(string: link) else {
+                        throw Core.Failure(message: "Installation per Safari braucht HTTPS – Basis-URL des Servers prüfen.")
+                    }
+                    openURL(url)
+                    finish()
+                    return true
+                }
+                guard let link = s.download_url, let url = URL(string: link) else {
+                    throw Core.Failure(message: "Kein Download-Link für die signierte App.")
                 }
                 ipa = try await download(url, to: tmp.appendingPathComponent("signed.ipa"), auth: api)
             case .local(let cert):
                 guard let src = resolveDownload(build, api: api) else { throw Core.Failure(message: "Kein Download-Link für den Build.") }
                 let raw = try await download(src, to: tmp.appendingPathComponent("unsigned.ipa"), auth: api)
-                busy = "Signiere auf dem iPhone …"
-                progress = nil
-                let ident = try store.identity(for: cert)
-                let out = tmp.appendingPathComponent("signed.ipa")
-                try? FileManager.default.removeItem(at: out)
-                let r = try await Core.call("sign", [
-                    "ipa": raw.path, "out": out.path, "key_der_b64": ident.keyDER.base64EncodedString(),
-                    "cert_der_b64": ident.certDER.base64EncodedString(),
-                    "chain_b64": ident.chainDER.map { $0.base64EncodedString() }.joined(separator: ","),
-                    "profile_b64": ident.profile.base64EncodedString(),
-                ]) { [weak self] ev in if let m = ev["message"] as? String { self?.note(m) } }
-                if let b = r["bundle_id"] as? String, !b.isEmpty { bundleID = b }
+                let (out, res) = try await signLocally(raw, cert: cert, bundleID: app.bundle_id, request: r, api: api, tmp: tmp)
+                if let b = res["bundle_id"] as? String, !b.isEmpty { bundleID = b }
+                if let v = res["version"] as? String, !v.isEmpty { version = v }
                 try? FileManager.default.removeItem(at: raw)
                 ipa = out
             case .unsigned:
                 guard let src = resolveDownload(build, api: api) else { throw Core.Failure(message: "Kein Download-Link für den Build.") }
                 ipa = try await download(src, to: tmp.appendingPathComponent("app.ipa"), auth: api)
             }
-            try await deliver(ipa: ipa, bundleID: bundleID, version: build.version ?? "1.0", title: app.name,
-                              delivery: delivery, api: api, openURL: openURL)
+            try await deliver(ipa: ipa, bundleID: bundleID, version: version, title: app.name,
+                              delivery: r.delivery, api: api, openURL: openURL)
+            if r.delivery == .direct {
+                InstalledStore.shared.record(bundleID, .init(buildID: build.id, version: version, signing: r.signing.key,
+                                                             options: r.options, bundleID: r.bundleID))
+            }
             finish()
+            if r.delivery == .direct { await InstalledStore.shared.refresh(api: api) }
             return true
         } catch {
             finish(error)
@@ -325,31 +414,57 @@ final class OnDevice: ObservableObject {
     }
 
     /// Eine IPA-Datei (z. B. aus „Dateien“) installieren.
-    func install(file: URL, signing: Signing, delivery: Delivery, api: APIClient?, openURL: @escaping (URL) -> Void) async -> Bool {
+    func install(file: URL, request r: Request, api: APIClient?, openURL: @escaping (URL) -> Void) async -> Bool {
         begin("Bereite vor …")
         keepAlive()
         do {
+            let tmp = try workDir()
+            defer { if r.delivery == .direct { try? FileManager.default.removeItem(at: tmp) } }
             var ipa = file
-            if case .local(let cert) = signing {
-                busy = "Signiere auf dem iPhone …"
-                let ident = try store.identity(for: cert)
-                let out = FileManager.default.temporaryDirectory.appendingPathComponent("signed-\(UUID().uuidString).ipa")
-                _ = try await Core.call("sign", [
-                    "ipa": file.path, "out": out.path, "key_der_b64": ident.keyDER.base64EncodedString(),
-                    "cert_der_b64": ident.certDER.base64EncodedString(),
-                    "chain_b64": ident.chainDER.map { $0.base64EncodedString() }.joined(separator: ","),
-                    "profile_b64": ident.profile.base64EncodedString(),
-                ])
+            var bundleID = await Self.bundleID(of: file) ?? ""
+            if case .local(let cert) = r.signing {
+                let (out, res) = try await signLocally(file, cert: cert, bundleID: bundleID, request: r, api: api, tmp: tmp)
+                if let b = res["bundle_id"] as? String, !b.isEmpty { bundleID = b }
                 ipa = out
             }
-            try await deliver(ipa: ipa, bundleID: "", version: "1.0", title: file.deletingPathExtension().lastPathComponent,
-                              delivery: delivery, api: api, openURL: openURL)
+            try await deliver(ipa: ipa, bundleID: bundleID, version: "1.0", title: file.deletingPathExtension().lastPathComponent,
+                              delivery: r.delivery, api: api, openURL: openURL)
             finish()
             return true
         } catch {
             finish(error)
             return false
         }
+    }
+
+    // MARK: - Installierte Apps und Updates
+
+    func installedApps() async throws -> [[String: Any]] {
+        let r = try await Core.call("apps", conn(try await port()))
+        return (r["apps"] as? [[String: Any]] ?? []).map { a in
+            let name = [a["name"], a["bundle_name"], a["bundle_id"]].compactMap { $0 as? String }.first { !$0.isEmpty } ?? ""
+            return ["bundle_id": a["bundle_id"] as? String ?? "", "name": name, "version": a["version"] as? String ?? "",
+                    "build": a["build"] as? String ?? ""]
+        }
+    }
+
+    /// Gespeicherte Einstellungen, mit denen sich eine App ohne Rückfrage aktualisieren lässt.
+    func updateRequest(for a: InstalledApp) -> Request? {
+        guard let r = InstalledStore.shared.records[a.bundle_id], let s = Signing.from(r.signing) else { return nil }
+        return Request(signing: s, delivery: .direct, options: r.options, bundleID: r.bundleID ?? "")
+    }
+
+    /// Mehrere Updates nacheinander; gibt die Namen der fehlgeschlagenen zurück.
+    func update(_ list: [InstalledApp], model: AppModel) async -> [String] {
+        var failed: [String] = []
+        for a in list {
+            guard let api = model.api, let r = updateRequest(for: a), let app = model.apps.first(where: { $0.id == a.app_id }),
+                  let build = app.latest else { failed.append(a.name); continue }
+            if await !install(api: api, build: build, app: app, request: r, openURL: { _ in }) {
+                failed.append("\(a.name): \(lastError ?? "Fehler")")
+            }
+        }
+        return failed
     }
 
     private let server = LocalServer()

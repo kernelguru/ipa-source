@@ -162,6 +162,7 @@ struct AppItem: Decodable, Identifiable, Hashable {
     let build_count: Int?
     let latest: Build?
     let builds: [Build]?
+    let sign_options: SignOptions?
 
     var isTV: Bool { platform == "tvos" }
 }
@@ -200,6 +201,7 @@ struct Signed: Decodable, Identifiable {
     let version: String?
     let cert_name: String?
     let itms_url: String?
+    let bundle_id: String?
     let install_page: String?
     let download_url: String?
     let ota_ready: Bool?

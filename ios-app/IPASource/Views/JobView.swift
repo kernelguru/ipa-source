@@ -30,56 +30,60 @@ struct JobSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 14) {
-                        statusIcon
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(headline).font(.headline)
-                            if let msg = job?.message, !msg.isEmpty, job?.running == true {
-                                Text(msg).font(.subheadline).foregroundStyle(.secondary)
+                Group {
+                    Section {
+                        HStack(spacing: 14) {
+                            statusIcon
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(headline).font(.headline)
+                                if let msg = job?.message, !msg.isEmpty, job?.running == true {
+                                    Text(msg).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        if let p = job?.progress?.value, job?.running == true {
+                            ProgressView(value: min(100, max(0, p)), total: 100)
+                        } else if job?.running ?? true {
+                            ProgressView().frame(maxWidth: .infinity)
+                        }
+                    }
+
+                    if let t = job?.need_2fa, handle.kind == .apple {
+                        twoFactorSection(t)
+                    }
+
+                    if handle.kind == .pairing, job?.need_pin == true {
+                        pinSection
+                    }
+                    if let shown = job?.pin, !shown.isEmpty, job?.running == true {
+                        Section("PIN") {
+                            Text(shown).font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                                .frame(maxWidth: .infinity)
+                            Text("Diese PIN auf dem Gerät eingeben.").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let err = job?.error, !err.isEmpty {
+                        Section("Fehler") {
+                            Text(err).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                        }
+                    }
+                    if let pollError {
+                        Section { Label(pollError, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) }
+                    }
+
+                    if let log = job?.log, !log.isEmpty {
+                        Section("Verlauf") {
+                            ForEach(Array(log.enumerated()), id: \.offset) { _, line in
+                                Text(line).font(.footnote.monospaced()).foregroundStyle(.secondary)
                             }
                         }
                     }
-                    .padding(.vertical, 4)
-                    if let p = job?.progress?.value, job?.running == true {
-                        ProgressView(value: min(100, max(0, p)), total: 100)
-                    } else if job?.running ?? true {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
                 }
-
-                if let t = job?.need_2fa, handle.kind == .apple {
-                    twoFactorSection(t)
-                }
-
-                if handle.kind == .pairing, job?.need_pin == true {
-                    pinSection
-                }
-                if let shown = job?.pin, !shown.isEmpty, job?.running == true {
-                    Section("PIN") {
-                        Text(shown).font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                            .frame(maxWidth: .infinity)
-                        Text("Diese PIN auf dem Gerät eingeben.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-
-                if let err = job?.error, !err.isEmpty {
-                    Section("Fehler") {
-                        Text(err).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                    }
-                }
-                if let pollError {
-                    Section { Label(pollError, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) }
-                }
-
-                if let log = job?.log, !log.isEmpty {
-                    Section("Verlauf") {
-                        ForEach(Array(log.enumerated()), id: \.offset) { _, line in
-                            Text(line).font(.footnote.monospaced()).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle(handle.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

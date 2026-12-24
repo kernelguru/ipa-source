@@ -10,44 +10,47 @@ struct SourcesView: View {
 
     var body: some View {
         List {
-            if model.syncing {
-                Section {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        VStack(alignment: .leading) {
-                            Text(model.worker?.running.map { "Aktualisiere \($0) …" } ?? "Aktualisierung wartet …")
-                            if let q = model.worker?.queued, q > 0 {
-                                Text("\(q) weitere in der Warteschlange").font(.caption).foregroundStyle(.secondary)
+            Group {
+                if model.syncing {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            VStack(alignment: .leading) {
+                                Text(model.worker?.running.map { "Aktualisiere \($0) …" } ?? "Aktualisierung wartet …")
+                                if let q = model.worker?.queued, q > 0 {
+                                    Text("\(q) weitere in der Warteschlange").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
                 }
-            }
-            Section {
-                Button { syncAll() } label: { Label("Alle Quellen aktualisieren", systemImage: "arrow.triangle.2.circlepath") }
-                    .disabled(model.sources.isEmpty)
-            } footer: {
-                if let last = APIDate.parse(model.worker?.last_full_sync) {
-                    Text("Zuletzt komplett aktualisiert: \(last.shortText)")
+                Section {
+                    Button { syncAll() } label: { Label("Alle Quellen aktualisieren", systemImage: "arrow.triangle.2.circlepath") }
+                        .disabled(model.sources.isEmpty)
+                } footer: {
+                    if let last = APIDate.parse(model.worker?.last_full_sync) {
+                        Text("Zuletzt komplett aktualisiert: \(last.shortText)")
+                    }
                 }
-            }
-            Section("\(model.sources.count) Quellen") {
-                ForEach(model.sources) { s in
-                    NavigationLink(value: s) { SourceRow(source: s, running: model.worker?.running == s.repo) }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { confirmDelete = s } label: { Label("Löschen", systemImage: "trash") }
-                            Button { sync(s) } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }.tint(.accentColor)
-                        }
-                        .swipeActions(edge: .leading) {
-                            Button { toggle(s) } label: {
-                                Label(s.enabled ? "Pausieren" : "Aktivieren", systemImage: s.enabled ? "pause" : "play")
+                Section("\(model.sources.count) Quellen") {
+                    ForEach(model.sources) { s in
+                        NavigationLink(value: s) { SourceRow(source: s, running: model.worker?.running == s.repo) }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) { confirmDelete = s } label: { Label("Löschen", systemImage: "trash") }
+                                Button { sync(s) } label: { Label("Aktualisieren", systemImage: "arrow.clockwise") }.tint(.accentColor)
                             }
-                            .tint(s.enabled ? .orange : .green)
-                        }
+                            .swipeActions(edge: .leading) {
+                                Button { toggle(s) } label: {
+                                    Label(s.enabled ? "Pausieren" : "Aktivieren", systemImage: s.enabled ? "pause" : "play")
+                                }
+                                .tint(s.enabled ? .orange : .green)
+                            }
+                    }
                 }
             }
+            .glassRows()
         }
-        .listStyle(.insetGrouped)
+        .glassForm()
         .navigationTitle("Quellen")
         .navigationDestination(for: Source.self) { SourceDetailView(sourceID: $0.id) }
         .overlay {
@@ -253,40 +256,44 @@ struct SourceDetailView: View {
 
     var body: some View {
         Form {
-            if let s = source {
-                Section {
-                    LabeledContent("Repo", value: s.repo)
-                    LabeledContent("Anbieter", value: s.provider ?? s.kind)
-                    LabeledContent("Builds", value: "\(s.build_count ?? 0)")
-                    if let d = APIDate.parse(s.last_sync_at) { LabeledContent("Zuletzt geprüft", value: d.shortText) }
-                    if let st = s.last_status, !st.isEmpty { LabeledContent("Status", value: st) }
-                    if let e = s.last_error, !e.isEmpty { Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
-                    if let w = s.web_url, let url = URL(string: w) {
-                        Link(destination: url) { Label("Repo öffnen", systemImage: "safari") }
-                    }
-                }
-                Section {
-                    Button {
-                        runner.run("Starte …") {
-                            try await model.api?.syncSource(s.id)
-                            model.watchSync()
-                        }
-                    } label: {
-                        HStack {
-                            Label("Jetzt aktualisieren", systemImage: "arrow.clockwise")
-                            Spacer()
-                            if model.worker?.running == s.repo { ProgressView() }
+            Group {
+                if let s = source {
+                    Section {
+                        LabeledContent("Repo", value: s.repo)
+                        LabeledContent("Anbieter", value: s.provider ?? s.kind)
+                        LabeledContent("Builds", value: "\(s.build_count ?? 0)")
+                        if let d = APIDate.parse(s.last_sync_at) { LabeledContent("Zuletzt geprüft", value: d.shortText) }
+                        if let st = s.last_status, !st.isEmpty { LabeledContent("Status", value: st) }
+                        if let e = s.last_error, !e.isEmpty { Text(e).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+                        if let w = s.web_url, let url = URL(string: w) {
+                            Link(destination: url) { Label("Repo öffnen", systemImage: "safari") }
                         }
                     }
+                    Section {
+                        Button {
+                            runner.run("Starte …") {
+                                try await model.api?.syncSource(s.id)
+                                model.watchSync()
+                            }
+                        } label: {
+                            HStack {
+                                Label("Jetzt aktualisieren", systemImage: "arrow.clockwise")
+                                Spacer()
+                                if model.worker?.running == s.repo { ProgressView() }
+                            }
+                        }
+                    }
+                    SourceSettingsForm(settings: $settings, github: s.isGitHub)
+                    Section {
+                        Button("Quelle löschen", role: .destructive) { confirmDelete = true }
+                    }
+                } else {
+                    ProgressView()
                 }
-                SourceSettingsForm(settings: $settings, github: s.isGitHub)
-                Section {
-                    Button("Quelle löschen", role: .destructive) { confirmDelete = true }
-                }
-            } else {
-                ProgressView()
             }
+            .glassRows()
         }
+        .glassForm()
         .navigationTitle(source?.title ?? "Quelle")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -356,47 +363,51 @@ struct AddSourceSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("Art", selection: $mode) {
-                        Text("Aus GitHub").tag(Mode.github)
-                        Text("Adresse").tag(Mode.manual)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if mode == .github {
-                    githubSection
-                } else {
+                Group {
                     Section {
-                        TextField("owner/repo oder https://codeberg.org/…", text: $manual)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        SecureField("Token (optional, für private Repos)", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } header: { Text("Repo") } footer: {
-                        Text("GitHub als „owner/repo“, Gitea, Forgejo oder Codeberg als vollständige Adresse.")
-                    }
-                }
-
-                if !repoName.isEmpty {
-                    if let scan {
-                        Section("Gefunden in \(scan.repo ?? repoName)") {
-                            LabeledContent("Releases mit IPA", value: "\(scan.releases_with_ipa ?? 0)")
-                            if let r = scan.latest_release { LabeledContent("Neuestes Release", value: r) }
-                            if let a = scan.artifact_names, !a.isEmpty {
-                                LabeledContent("Artefakte", value: a.map(\.name).joined(separator: ", ")).lineLimit(2)
-                            }
-                            if let e = scan.error, !e.isEmpty { Text(e).font(.caption).foregroundStyle(.orange) }
+                        Picker("Art", selection: $mode) {
+                            Text("Aus GitHub").tag(Mode.github)
+                            Text("Adresse").tag(Mode.manual)
                         }
-                    } else if scanning {
-                        Section { HStack { ProgressView(); Text("Prüfe Repo …") } }
+                        .pickerStyle(.segmented)
                     }
-                    SourceSettingsForm(settings: $settings, github: isGitHubRepo,
-                                       artifactSuggestions: Array(Set(scan?.artifact_names?.filter { $0.ipa_like ?? true }
-                                           .map { $0.pattern ?? $0.name } ?? [])).sorted())
-                }
 
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                    if mode == .github {
+                        githubSection
+                    } else {
+                        Section {
+                            TextField("owner/repo oder https://codeberg.org/…", text: $manual)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                            SecureField("Token (optional, für private Repos)", text: $token)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        } header: { Text("Repo") } footer: {
+                            Text("GitHub als „owner/repo“, Gitea, Forgejo oder Codeberg als vollständige Adresse.")
+                        }
+                    }
+
+                    if !repoName.isEmpty {
+                        if let scan {
+                            Section("Gefunden in \(scan.repo ?? repoName)") {
+                                LabeledContent("Releases mit IPA", value: "\(scan.releases_with_ipa ?? 0)")
+                                if let r = scan.latest_release { LabeledContent("Neuestes Release", value: r) }
+                                if let a = scan.artifact_names, !a.isEmpty {
+                                    LabeledContent("Artefakte", value: a.map(\.name).joined(separator: ", ")).lineLimit(2)
+                                }
+                                if let e = scan.error, !e.isEmpty { Text(e).font(.caption).foregroundStyle(.orange) }
+                            }
+                        } else if scanning {
+                            Section { HStack { ProgressView(); Text("Prüfe Repo …") } }
+                        }
+                        SourceSettingsForm(settings: $settings, github: isGitHubRepo,
+                                           artifactSuggestions: Array(Set(scan?.artifact_names?.filter { $0.ipa_like ?? true }
+                                               .map { $0.pattern ?? $0.name } ?? [])).sorted())
+                    }
+
+                    if let error { Section { Text(error).foregroundStyle(.red) } }
+                }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Quelle hinzufügen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

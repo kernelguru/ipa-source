@@ -22,41 +22,29 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach(filtered) { app in
-                        NavigationLink(value: app) { AppRow(app: app) }
-                    }
-                } header: {
-                    if !model.apps.isEmpty { Text("\(filtered.count) Apps") }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .safeAreaInset(edge: .top, spacing: 0) {
+            GlassScreen {
                 Picker("Plattform", selection: $platform) {
                     Text("Alle").tag("all")
                     Text("iPhone").tag("ios")
                     Text("Apple TV").tag("tvos")
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal).padding(.vertical, 8)
-                .background(.bar)
-            }
-            .overlay {
-                if model.apps.isEmpty {
-                    if model.loading { ProgressView("Lade Bibliothek …") }
-                    else {
-                        ContentUnavailableView {
-                            Label("Keine Apps", systemImage: "square.stack.3d.up.slash")
-                        } description: {
-                            Text("Lade eine IPA hoch oder verbinde im Web-Admin GitHub-Quellen.")
-                        } actions: {
-                            Button("IPA hochladen") { importing = true }.buttonStyle(.borderedProminent)
+                .padding(.top, 4)
+                if model.apps.isEmpty && !model.loading {
+                    GlassEmpty(title: "Keine Apps", symbol: "square.stack.3d.up.slash", text: "Lade eine IPA hoch oder füge eine Quelle hinzu.") {
+                        HStack {
+                            Button("IPA hochladen") { importing = true }.buttonStyle(.glassProminent)
+                            NavigationLink("Quellen") { SourcesView() }.buttonStyle(.glass)
                         }
                     }
-                } else if filtered.isEmpty {
-                    ContentUnavailableView.search(text: search)
                 }
+                ForEach(filtered) { app in
+                    NavigationLink(value: app) { AppRow(app: app) }.buttonStyle(.plain)
+                }
+            }
+            .overlay {
+                if model.apps.isEmpty && model.loading { ProgressView("Lade Bibliothek …") }
+                else if !model.apps.isEmpty && filtered.isEmpty { ContentUnavailableView.search(text: search) }
             }
             .navigationTitle("Bibliothek")
             .navigationDestination(for: AppItem.self) { AppDetailView(appID: $0.id, initial: $0) }
@@ -108,24 +96,36 @@ extension UTType {
 
 struct AppRow: View {
     let app: AppItem
+    var showDate = false
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var installed = InstalledStore.shared
+
+    private var state: InstalledApp? {
+        let mine = installed.apps.filter { $0.app_id == app.id }
+        return mine.first(where: \.update) ?? mine.first
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            AppIconView(url: model.resolve(app.icon), size: 46, tv: app.isTV)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(app.name).font(.body.weight(.medium)).lineLimit(1)
-                    if app.isTV { Badge(text: "tvOS", color: .purple) }
+        GlassCard(padding: 14) {
+            HStack(spacing: 14) {
+                AppIconView(url: model.resolve(app.icon), size: 50, tv: app.isTV)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.name).font(.body.weight(.semibold)).lineLimit(1)
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Text(app.latest.map { $0.versionText } ?? app.bundle_id)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if let s = app.subtitle, !s.isEmpty {
-                    Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                Spacer(minLength: 4)
+                if app.isTV { Badge(text: "tvOS", color: .purple) }
+                if let state { Badge(text: state.update ? "Update" : "Installiert", color: state.update ? .orange : .green) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
-        .padding(.vertical, 2)
+    }
+
+    private var detail: String {
+        var parts = [app.latest?.versionText ?? "kein Build"]
+        if showDate, let d = APIDate.parse(app.latest?.date) { parts.append(d.formatted(.relative(presentation: .named))) }
+        else if let s = app.subtitle, !s.isEmpty { parts.append(s) }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -137,52 +137,43 @@ struct AppDetailView: View {
     @State private var installBuild: Build?
     @State private var error: String?
     @State private var syncing = false
+    @ObservedObject private var installed = InstalledStore.shared
     @StateObject private var runner = ActionRunner()
 
     private var current: AppItem { app ?? initial }
 
     var body: some View {
-        List {
-            Section {
-                HStack(spacing: 16) {
-                    AppIconView(url: model.resolve(current.icon), size: 76, tv: current.isTV)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(current.name).font(.title2.bold())
-                        Text(current.bundle_id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                        if let d = current.developer, !d.isEmpty { Text(d).font(.caption).foregroundStyle(.secondary) }
+        GlassScreen {
+            VStack(spacing: 12) {
+                AppIconView(url: model.resolve(current.icon), size: 92, tv: current.isTV)
+                VStack(spacing: 3) {
+                    Text(current.name).font(.title.bold()).multilineTextAlignment(.center)
+                    Text(current.bundle_id).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    if let i = installed.apps.first(where: { $0.app_id == appID }) {
+                        Badge(text: i.update ? "Installiert \(i.versionText) · Update verfügbar" : "Installiert \(i.versionText)",
+                              color: i.update ? .orange : .green).padding(.top, 4)
                     }
                 }
-                .padding(.vertical, 6)
                 if let latest = current.latest ?? current.builds?.first {
-                    Button {
-                        installBuild = latest
-                    } label: {
-                        Label(current.isTV ? "Aufs Apple TV installieren" : "Installieren", systemImage: current.isTV ? "appletv" : "arrow.down.circle.fill")
-                            .font(.headline).frame(maxWidth: .infinity)
+                    Button { installBuild = latest } label: {
+                        Label("\(latest.versionText) installieren", systemImage: current.isTV ? "appletv" : "arrow.down.circle.fill")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    .primaryAction()
                 }
             }
-
-            if let desc = current.description ?? current.subtitle, !desc.isEmpty {
-                Section("Beschreibung") { Text(desc).font(.callout) }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            if let desc = [current.description, current.subtitle].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+                GlassCard { Text(desc).font(.callout) }
             }
-
-            Section("Builds") {
-                if let builds = current.builds {
-                    ForEach(builds) { b in
-                        Button { installBuild = b } label: { BuildRow(build: b) }
-                            .foregroundStyle(.primary)
-                    }
-                } else {
-                    ProgressView()
+            GlassHeader("Builds", "shippingbox")
+            if let builds = current.builds {
+                ForEach(builds) { b in
+                    Button { installBuild = b } label: { GlassCard(padding: 14) { BuildRow(build: b) } }.buttonStyle(.plain)
                 }
-            }
-            if let error { Section { Text(error).foregroundStyle(.red) } }
+            } else { ProgressView() }
+            if let error { GlassCard(tint: .red) { Text(error).font(.callout) } }
         }
-        .listStyle(.insetGrouped)
         .navigationTitle(current.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -236,7 +227,7 @@ struct BuildRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(build.versionText).font(.body.monospacedDigit())
+                Text(build.versionText).font(.body.weight(.semibold).monospacedDigit())
                 Text([APIDate.parse(build.date)?.shortText, build.size.map { $0.byteString }, build.repo ?? build.origin]
                     .compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)

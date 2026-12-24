@@ -49,7 +49,8 @@ struct SideloadRow: View {
     }
 }
 
-struct SideloadsView: View {
+/// Mit der Apple-ID installierte Apps, nach Gerät.
+struct SideloadsSection: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var runner = ActionRunner()
     @State private var job: JobHandle?
@@ -63,93 +64,74 @@ struct SideloadsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if model.apple?.available == false {
-                    Section { Label("Der Apple-ID-Helfer ist in diesem Server-Image nicht enthalten.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+        VStack(spacing: 12) {
+            if model.apple?.available == false {
+                GlassCard(tint: .orange) { Text("Der Apple-ID-Helfer ist in diesem Server-Image nicht enthalten.").font(.callout) }
+            } else if model.apple?.anisette_ok == false {
+                GlassCard(tint: .orange) { Text("Anisette-Server nicht erreichbar – die Anmeldung bei Apple schlägt fehl.").font(.callout) }
+            }
+            if model.sideloads.isEmpty {
+                GlassEmpty(title: "Noch nichts installiert", symbol: "person.badge.key",
+                           text: model.accounts.isEmpty ? "Lege im Web-Admin unter „Apple-ID“ zuerst einen Apple-Account an."
+                               : "Installiere SideStore, LiveContainer oder eine App aus der Bibliothek mit deiner Apple-ID.") {
+                    if !model.accounts.isEmpty { Button("SideStore installieren") { showInstall = true }.buttonStyle(.glassProminent) }
                 }
-                if model.apple?.anisette_ok == false {
-                    Section { Label("Anisette-Server nicht erreichbar – Anmeldung bei Apple schlägt fehl.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout) }
+            } else {
+                HStack(spacing: 12) {
+                    Button { refreshAll() } label: { Label("Alle erneuern", systemImage: "arrow.clockwise") }
+                    Button { showInstall = true } label: { Label("SideStore", systemImage: "plus") }.disabled(model.accounts.isEmpty)
                 }
+                .buttonStyle(.glass).controlSize(.large).buttonSizing(.flexible)
+            }
+            ForEach(grouped, id: \.0) { group in
+                GlassHeader(group.0, "iphone")
+                ForEach(group.1) { s in card(s) }
+            }
+            if !model.accounts.isEmpty {
+                GlassHeader("Apple-Accounts", "person.crop.circle")
+                ForEach(model.accounts) { a in
+                    GlassCard {
+                        GlassRow(symbol: "apple.logo", title: a.email,
+                                 subtitle: (a.last_error?.isEmpty == false ? a.last_error : nil) ?? a.team_name ?? a.name,
+                                 color: a.last_error?.isEmpty == false ? .red : .primary, chevron: false)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showInstall) { SideStoreInstallSheet { job = $0 } }
+        .sheet(item: $job) { h in JobSheet(handle: h) { _ in Task { await model.loadApple() } } }
+        .confirmationDialog("Eintrag entfernen?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+                            titleVisibility: .visible, presenting: confirmDelete) { s in
+            Button("Entfernen", role: .destructive) {
+                runner.run("Entferne …") {
+                    try await model.api?.deleteSideload(s.id)
+                    await model.loadApple()
+                }
+            }
+        } message: { _ in Text("Die App bleibt auf dem Gerät, wird aber nicht mehr erneuert.") }
+        .actionRunner(runner)
+    }
 
-                ForEach(grouped, id: \.0) { group in
-                    Section(group.0) {
-                        ForEach(group.1) { s in
-                            SideloadRow(sideload: s)
-                                .swipeActions(edge: .trailing) {
-                                    Button(role: .destructive) { confirmDelete = s } label: { Label("Entfernen", systemImage: "trash") }
-                                    Button { refresh(s) } label: { Label("Erneuern", systemImage: "arrow.clockwise") }.tint(.accentColor)
-                                }
-                                .contextMenu {
-                                    Button { refresh(s) } label: { Label(s.via == "safari" ? "Neu signieren (Safari)" : "Jetzt erneuern", systemImage: "arrow.clockwise") }
-                                    if s.via != "safari" {
-                                        Button { toggleAuto(s) } label: {
-                                            Label(s.auto_refresh ? "Automatik aus" : "Automatik an",
-                                                  systemImage: s.auto_refresh ? "pause.circle" : "play.circle")
-                                        }
-                                    }
-                                    if s.via == "safari", let path = s.ota_url, !path.isEmpty, let url = model.api?.itmsURL(forInstallPath: path) {
-                                        Link(destination: url) { Label("Per Safari installieren", systemImage: "safari") }
-                                    }
-                                    Text(s.email ?? "")
-                                }
+    private func card(_ s: Sideload) -> some View {
+        GlassCard {
+            HStack(alignment: .top, spacing: 12) {
+                SideloadRow(sideload: s)
+                Menu {
+                    Button { refresh(s) } label: { Label(s.via == "safari" ? "Neu signieren (Safari)" : "Jetzt erneuern", systemImage: "arrow.clockwise") }
+                    if s.via != "safari" {
+                        Toggle(isOn: Binding(get: { s.auto_refresh }, set: { _ in toggleAuto(s) })) {
+                            Label("Automatisch erneuern", systemImage: "arrow.triangle.2.circlepath")
                         }
                     }
-                }
-
-                if !model.accounts.isEmpty {
-                    Section("Apple-Accounts") {
-                        ForEach(model.accounts) { a in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a.email)
-                                Text([a.name, a.team_name].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                if let e = a.last_error, !e.isEmpty { Text(e).font(.caption).foregroundStyle(.red) }
-                            }
-                        }
+                    if s.via == "safari", let path = s.ota_url, !path.isEmpty, let url = model.api?.itmsURL(forInstallPath: path) {
+                        Link(destination: url) { Label("Per Safari installieren", systemImage: "safari") }
                     }
+                    Button(role: .destructive) { confirmDelete = s } label: { Label("Entfernen", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(.rect)
                 }
+                .accessibilityLabel("Aktionen für \(s.title)")
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("Apple-ID")
-            .overlay {
-                if model.sideloads.isEmpty && !model.loading {
-                    ContentUnavailableView {
-                        Label("Noch nichts installiert", systemImage: "person.badge.key")
-                    } description: {
-                        Text(model.accounts.isEmpty
-                             ? "Lege im Web-Admin unter „Apple-ID“ zuerst einen Apple-Account an."
-                             : "Installiere SideStore, LiveContainer oder eine App aus der Bibliothek mit deiner Apple-ID.")
-                    } actions: {
-                        if !model.accounts.isEmpty {
-                            Button("SideStore installieren") { showInstall = true }.buttonStyle(.borderedProminent)
-                        }
-                    }
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { showInstall = true } label: { Label("SideStore / LiveContainer", systemImage: "plus") }
-                            .disabled(model.accounts.isEmpty)
-                        Button { refreshAll() } label: { Label("Alle erneuern", systemImage: "arrow.clockwise") }
-                            .disabled(model.sideloads.isEmpty)
-                    } label: { Image(systemName: "plus.circle") }
-                }
-            }
-            .refreshable { await model.loadApple() }
-            .sheet(isPresented: $showInstall) { SideStoreInstallSheet { job = $0 } }
-            .sheet(item: $job) { h in JobSheet(handle: h) { _ in Task { await model.loadApple() } } }
-            .confirmationDialog("Eintrag entfernen?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
-                                titleVisibility: .visible, presenting: confirmDelete) { s in
-                Button("Entfernen", role: .destructive) {
-                    runner.run("Entferne …") {
-                        try await model.api?.deleteSideload(s.id)
-                        await model.loadApple()
-                    }
-                }
-            } message: { _ in Text("Die App bleibt auf dem Gerät, wird aber nicht mehr erneuert.") }
-            .actionRunner(runner)
         }
     }
 
@@ -193,30 +175,34 @@ struct SideStoreInstallSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("App") {
-                    Picker("App", selection: $kind) {
-                        ForEach((model.apple?.sources ?? ["lc-sidestore": "LiveContainer + SideStore", "sidestore": "SideStore"])
-                            .sorted(by: { $0.key < $1.key }), id: \.key) { pair in
-                            Text(pair.value).tag(pair.key)
+                Group {
+                    Section("App") {
+                        Picker("App", selection: $kind) {
+                            ForEach((model.apple?.sources ?? ["lc-sidestore": "LiveContainer + SideStore", "sidestore": "SideStore"])
+                                .sorted(by: { $0.key < $1.key }), id: \.key) { pair in
+                                Text(pair.value).tag(pair.key)
+                            }
+                        }
+                        Picker("Version", selection: $channel) {
+                            Text("Nightly").tag("nightly")
+                            Text("Stable").tag("stable")
+                        }
+                        .pickerStyle(.segmented)
+                        if channel == "stable" {
+                            Text("Stable (0.6.x) versteht kein RPPairing. Ab iOS 17.4 lieber Nightly nehmen.")
+                                .font(.footnote).foregroundStyle(.orange)
                         }
                     }
-                    Picker("Version", selection: $channel) {
-                        Text("Nightly").tag("nightly")
-                        Text("Stable").tag("stable")
+                    AccountPicker(accountID: $accountID)
+                    AppleTargetSection(target: $target, allowTV: false)
+                    if target.via != "safari" {
+                        Toggle("Automatisch erneuern", isOn: $autoRefresh)
                     }
-                    .pickerStyle(.segmented)
-                    if channel == "stable" {
-                        Text("Stable (0.6.x) versteht kein RPPairing. Ab iOS 17.4 lieber Nightly nehmen.")
-                            .font(.footnote).foregroundStyle(.orange)
-                    }
+                    if let error { Section { Text(error).foregroundStyle(.red) } }
                 }
-                AccountPicker(accountID: $accountID)
-                AppleTargetSection(target: $target, allowTV: false)
-                if target.via != "safari" {
-                    Toggle("Automatisch erneuern", isOn: $autoRefresh)
-                }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Installieren")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

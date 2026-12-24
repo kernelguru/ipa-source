@@ -11,28 +11,30 @@ struct DevicesView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    NavigationLink { OnDeviceView() } label: { ThisDeviceRow() }
-                } footer: {
-                    Text("Koppeln, Pairing-Datei verteilen, signieren und installieren direkt auf diesem iPhone.")
-                }
+            GlassScreen {
+                NavigationLink { OnDeviceView() } label: { ThisDeviceCard() }.buttonStyle(.plain).padding(.top, 4)
+                GlassHeader("Auf dem Server gekoppelt", "server.rack")
                 if model.pairings.isEmpty && !model.loading {
-                    Section {
-                        Text("Noch keine Pairing-Dateien. iPhones koppelst du im Web-Admin per USB oder WLAN, ein Apple TV direkt hier.")
-                            .foregroundStyle(.secondary)
+                    GlassEmpty(title: "Keine Geräte", symbol: "iphone.slash",
+                               text: "iPhones koppelst du oben direkt oder im Web-Admin, ein Apple TV hier.") {
+                        Button("Apple TV koppeln") { showPairTV = true }.buttonStyle(.glass)
                     }
                 }
                 ForEach(model.pairings) { p in
-                    Section {
-                        PairingRow(pairing: p)
-                        Button { verify(p) } label: { Label("WLAN prüfen", systemImage: "wifi") }
-                        Button { share(p) } label: { Label("Pairing-Datei teilen", systemImage: "square.and.arrow.up") }
-                        Button(role: .destructive) { confirmDelete = p } label: { Label("Löschen", systemImage: "trash") }
+                    GlassCard {
+                        HStack(alignment: .top) {
+                            PairingRow(pairing: p)
+                            Menu {
+                                Button { verify(p) } label: { Label("WLAN prüfen", systemImage: "wifi") }
+                                Button { share(p) } label: { Label("Pairing-Datei teilen", systemImage: "square.and.arrow.up") }
+                                Button { UIPasteboard.general.string = p.udid } label: { Label("UDID kopieren", systemImage: "doc.on.doc") }
+                                Button(role: .destructive) { confirmDelete = p } label: { Label("Löschen", systemImage: "trash") }
+                            } label: { Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(.rect) }
+                                .accessibilityLabel("Aktionen für \(p.title)")
+                        }
                     }
                 }
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("Geräte")
             .refreshable { await model.loadPairings(); await model.loadApple() }
             .toolbar {
@@ -88,8 +90,8 @@ struct PairingRow: View {
             HStack(spacing: 8) {
                 Image(systemName: pairing.isTV ? "appletv.fill" : "iphone").foregroundStyle(.tint)
                 Text(pairing.title).font(.headline)
-                Spacer()
                 Badge(text: pairing.kindTitle, color: pairing.kind == "rp" ? .purple : .blue)
+                Spacer(minLength: 0)
             }
             Text(pairing.udid)
                 .font(.caption.monospaced())
@@ -128,34 +130,38 @@ struct AppleTVPairSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Label("Auf dem Apple TV: Einstellungen › Fernbedienungen und Geräte › Remote App und Geräte. Diese Seite offen lassen.",
-                          systemImage: "appletv")
-                        .font(.callout)
-                }
-                Section {
-                    if searching { HStack { ProgressView(); Text("Suche im Netz …") } }
-                    ForEach(services) { s in
-                        Button { start(ip: s.bestIP ?? "", port: s.port ?? 0) } label: {
-                            VStack(alignment: .leading) {
-                                Text(s.name ?? s.host ?? "Apple TV").foregroundStyle(.primary)
-                                Text("\(s.bestIP ?? "?"):\(s.port ?? 0)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Group {
+                    Section {
+                        Label("Auf dem Apple TV: Einstellungen › Fernbedienungen und Geräte › Remote App und Geräte. Diese Seite offen lassen.",
+                              systemImage: "appletv")
+                            .font(.callout)
+                    }
+                    Section {
+                        if searching { HStack { ProgressView(); Text("Suche im Netz …") } }
+                        ForEach(services) { s in
+                            Button { start(ip: s.bestIP ?? "", port: s.port ?? 0) } label: {
+                                VStack(alignment: .leading) {
+                                    Text(s.name ?? s.host ?? "Apple TV").foregroundStyle(.primary)
+                                    Text("\(s.bestIP ?? "?"):\(s.port ?? 0)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                                }
                             }
                         }
-                    }
-                    if !searching && services.isEmpty {
-                        Text("Kein Apple TV im Kopplungsmodus gefunden.").foregroundStyle(.secondary)
-                    }
-                } header: { Text("Gefunden") }
+                        if !searching && services.isEmpty {
+                            Text("Kein Apple TV im Kopplungsmodus gefunden.").foregroundStyle(.secondary)
+                        }
+                    } header: { Text("Gefunden") }
 
-                Section("Von Hand") {
-                    TextField("IP-Adresse", text: $manualIP).keyboardType(.decimalPad)
-                    TextField("Port", text: $manualPort).keyboardType(.numberPad)
-                    Button("Koppeln") { start(ip: manualIP, port: Int(manualPort) ?? 0) }
-                        .disabled(manualIP.isEmpty || Int(manualPort) == nil)
+                    Section("Von Hand") {
+                        TextField("IP-Adresse", text: $manualIP).keyboardType(.decimalPad)
+                        TextField("Port", text: $manualPort).keyboardType(.numberPad)
+                        Button("Koppeln") { start(ip: manualIP, port: Int(manualPort) ?? 0) }
+                            .disabled(manualIP.isEmpty || Int(manualPort) == nil)
+                    }
+                    if let error { Section { Text(error).foregroundStyle(.red) } }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Apple TV koppeln")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -199,19 +205,23 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
-struct ThisDeviceRow: View {
+struct ThisDeviceCard: View {
     @ObservedObject private var store = DeviceStore.shared
     @ObservedObject private var vpn = VPN.shared
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "iphone.gen3").font(.title2).foregroundStyle(.tint).frame(width: 32)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Dieses iPhone").font(.headline)
-                Text(store.pairing == nil ? "Nicht gekoppelt" : "Gekoppelt · VPN \(vpn.statusText.lowercased())")
-                    .font(.caption).foregroundStyle(.secondary)
+        GlassCard(tint: store.pairing == nil ? .orange : .blue) {
+            HStack(spacing: 16) {
+                Image(systemName: "iphone.gen3").font(.system(size: 34)).foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.pairing?.name.isEmpty == false ? store.pairing!.name : "Dieses iPhone").font(.title3.bold())
+                    Text(store.pairing == nil ? "Noch nicht gekoppelt" : "Gekoppelt · VPN \(vpn.statusText.lowercased())")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
+            .padding(.vertical, 4)
         }
-        .padding(.vertical, 4)
     }
 }

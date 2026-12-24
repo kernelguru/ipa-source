@@ -13,6 +13,7 @@ final class AppModel: ObservableObject {
     @Published var pairings: [Pairing] = []
     @Published var certs: [Cert] = []
     @Published var sources: [Source] = []
+    @Published var signInfo: SignOptionsInfo?
     @Published var worker: ServerStatus.Worker?
     @Published var zsignAvailable = false
 
@@ -30,6 +31,12 @@ final class AppModel: ObservableObject {
 
     init() {
         credentials = Keychain.load()
+        #if DEBUG
+        if let s = Demo.value("demoServer"), let t = Demo.value("demoToken") {
+            credentials = .init(server: s, token: t, username: "marc")
+            Demo.prepare()
+        }
+        #endif
         api = credentials.flatMap { APIClient(credentials: $0) }
         needsLogin = api == nil
     }
@@ -64,7 +71,8 @@ final class AppModel: ObservableObject {
         Keychain.clear()
         credentials = nil
         api = nil
-        apps = []; apple = nil; pairings = []; certs = []
+        apps = []; apple = nil; pairings = []; certs = []; sources = []; signInfo = nil
+        InstalledStore.shared.clear()
         needsLogin = true
         Notifier.removeAll()
     }
@@ -82,7 +90,9 @@ final class AppModel: ObservableObject {
         async let d: Void = loadCerts(api)
         async let e: Void = loadInfo(api)
         async let f: Void = loadSources(api)
-        _ = await (a, b, c, d, e, f)
+        async let g: Void = loadSignInfo(api)
+        _ = await (a, b, c, d, e, f, g)
+        await InstalledStore.shared.rematch(api: api)
     }
 
     private func handle(_ error: Error) {
@@ -100,6 +110,12 @@ final class AppModel: ObservableObject {
             counts = st.counts
             worker = st.worker
         } catch { handle(error) }
+    }
+
+    /// Ältere Server kennen die Optionen nicht – dann bleiben sie ausgeblendet.
+    func loadSignInfo(_ api: APIClient? = nil) async {
+        guard let api = api ?? self.api else { return }
+        signInfo = try? await api.signOptions()
     }
 
     func loadSources(_ api: APIClient? = nil) async {
@@ -125,6 +141,7 @@ final class AppModel: ObservableObject {
                 if idle >= 2 { break }
             }
             await self?.loadApps()
+            if let api = self?.api { await InstalledStore.shared.rematch(api: api) }
         }
     }
 

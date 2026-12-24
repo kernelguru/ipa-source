@@ -14,63 +14,67 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    VStack(spacing: 12) {
-                        Image("Logo")
-                            .resizable().scaledToFit().frame(width: 84, height: 84)
-                            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-                        Text("ipa-source").font(.title.bold())
-                        Text("Deine App-Quelle, signieren und sideloaden – vom iPhone aus.")
-                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                }
-                .listRowBackground(Color.clear)
-
-                Section {
-                    TextField("https://ipa.example.de", text: $server)
-                        .keyboardType(.URL).textContentType(.URL)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                } header: { Text("Server") }
-
-                Section {
-                    Picker("Anmeldung", selection: $useToken) {
-                        Text("Benutzer").tag(false)
-                        Text("API-Token").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    if useToken {
-                        SecureField("API-Token", text: $token)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } else {
-                        TextField("Benutzername", text: $username)
-                            .textContentType(.username)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Passwort", text: $password).textContentType(.password)
-                    }
-                } footer: {
-                    Text(useToken ? "Token mit Scope „full“ aus den Einstellungen des Web-Admins."
-                                  : "Die App legt dafür ein eigenes API-Token an. Das Passwort wird nicht gespeichert.")
-                }
-
-                if let error {
-                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
-                }
-
-                Section {
-                    Button {
-                        Task { await login() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if busy { ProgressView() } else { Text("Verbinden").font(.headline) }
-                            Spacer()
+                Group {
+                    Section {
+                        VStack(spacing: 12) {
+                            Image("Logo")
+                                .resizable().scaledToFit().frame(width: 84, height: 84)
+                                .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                            Text("ipa-source").font(.title.bold())
+                            Text("Deine App-Quelle, signieren und sideloaden – vom iPhone aus.")
+                                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                     }
-                    .disabled(busy || server.isEmpty || (useToken ? token.isEmpty : (username.isEmpty || password.isEmpty)))
+                    .listRowBackground(Color.clear)
+
+                    Section {
+                        TextField("https://ipa.example.de", text: $server)
+                            .keyboardType(.URL).textContentType(.URL)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    } header: { Text("Server") }
+
+                    Section {
+                        Picker("Anmeldung", selection: $useToken) {
+                            Text("Benutzer").tag(false)
+                            Text("API-Token").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        if useToken {
+                            SecureField("API-Token", text: $token)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        } else {
+                            TextField("Benutzername", text: $username)
+                                .textContentType(.username)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            SecureField("Passwort", text: $password).textContentType(.password)
+                        }
+                    } footer: {
+                        Text(useToken ? "Token mit Scope „full“ aus den Einstellungen des Web-Admins."
+                                      : "Die App legt dafür ein eigenes API-Token an. Das Passwort wird nicht gespeichert.")
+                    }
+
+                    if let error {
+                        Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+                    }
+
+                    Section {
+                        Button {
+                            Task { await login() }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if busy { ProgressView() } else { Text("Verbinden").font(.headline) }
+                                Spacer()
+                            }
+                        }
+                        .disabled(busy || server.isEmpty || (useToken ? token.isEmpty : (username.isEmpty || password.isEmpty)))
+                    }
                 }
+                .glassRows()
             }
+            .glassForm()
             .navigationTitle("Anmelden")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

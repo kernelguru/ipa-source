@@ -152,8 +152,29 @@ final class APIClient: @unchecked Sendable {
     // MARK: - Eigenes Zertifikat
 
     func certs() async throws -> CertsResponse { try await send("GET", "/certs") }
-    func sign(build: Int, cert: Int) async throws -> Signed {
-        try await send("POST", "/builds/\(build)/sign", json: ["cert_id": cert])
+    func sign(build: Int, cert: Int, options: SignOptions, bundleID: String = "") async throws -> Signed {
+        var body: [String: Any] = ["cert_id": cert, "options": options.json]
+        if !bundleID.isEmpty { body["bundle_id"] = bundleID }
+        return try await send("POST", "/builds/\(build)/sign", json: body)
+    }
+
+    // MARK: - Signier-Optionen, Tweaks, installierte Apps
+
+    func signOptions() async throws -> SignOptionsInfo { try await send("GET", "/sign-options") }
+    func setDefaults(_ o: SignOptions) async throws -> SignOptionsInfo {
+        try await send("PUT", "/sign-options", json: ["defaults": o.json])
+    }
+    func addTweak(filename: String, data: Data) async throws -> Tweak {
+        let q = filename.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "tweak"
+        let (d, resp) = try await session.data(for: request("PUT", "/tweaks?filename=\(q)", body: data))
+        try Self.check(d, resp)
+        return try JSONDecoder().decode(Tweak.self, from: d)
+    }
+    func deleteTweak(_ id: Int) async throws { try await sendIgnoring("DELETE", "/tweaks/\(id)") }
+    func tweakFile(_ id: Int) async throws -> Data { try await raw("/tweaks/\(id)") }
+    func contents(build: Int) async throws -> BuildContents { try await send("GET", "/builds/\(build)/inspect") }
+    func matchInstalled(_ apps: [[String: Any]]) async throws -> [InstalledApp] {
+        try await send("POST", "/installed/match", json: ["apps": apps], as: InstalledResponse.self).apps
     }
     func signed(_ id: Int) async throws -> Signed { try await send("GET", "/signed/\(id)") }
 
@@ -162,11 +183,12 @@ final class APIClient: @unchecked Sendable {
     func appleStatus() async throws -> AppleStatus { try await send("GET", "/appleid") }
 
     func appleInstall(account: Int, pairingID: Int, udid: String, source: SideloadSource,
-                      via: String, autoRefresh: Bool) async throws -> String {
+                      via: String, autoRefresh: Bool, options: SignOptions = SignOptions()) async throws -> String {
         var src: [String: Any] = ["kind": source.kind]
         if let c = source.channel { src["channel"] = c }
         if let b = source.build_id { src["build_id"] = b }
         if let u = source.url { src["url"] = u }
+        if !options.values.isEmpty { src["options"] = options.json }
         var body: [String: Any] = ["pairing_id": pairingID, "source": src, "via": via, "auto_refresh": autoRefresh]
         if !udid.isEmpty { body["udid"] = udid }
         return try await send("POST", "/appleid/\(account)/install", json: body, as: JobRef.self).job
@@ -212,8 +234,9 @@ final class APIClient: @unchecked Sendable {
     func cancelPairingJob(_ id: String) async throws { try await sendIgnoring("DELETE", "/pairing/jobs/\(id)") }
 
     func appleTVInstall(build: Int, pairingID: Int, account: Int? = nil, cert: Int? = nil,
-                        autoRefresh: Bool = true) async throws -> String {
-        var body: [String: Any] = ["build_id": build, "pairing_id": pairingID, "auto_refresh": autoRefresh]
+                        autoRefresh: Bool = true, options: SignOptions = SignOptions()) async throws -> String {
+        var body: [String: Any] = ["build_id": build, "pairing_id": pairingID, "auto_refresh": autoRefresh,
+                                   "options": options.json]
         if let cert { body["method"] = "cert"; body["cert_id"] = cert }
         else if let account { body["method"] = "appleid"; body["account_id"] = account }
         return try await send("POST", "/appletv/install", json: body, as: JobRef.self).job

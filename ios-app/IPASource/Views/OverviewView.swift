@@ -1,136 +1,131 @@
 import SwiftUI
-import UIKit
 
 struct OverviewView: View {
     @Binding var tab: RootView.Tab
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var installed = InstalledStore.shared
+    @ObservedObject private var store = DeviceStore.shared
     @StateObject private var runner = ActionRunner()
     @State private var job: JobHandle?
 
     private var expiring: [Sideload] {
         model.sideloads.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
     }
+    private var brokenSources: [Source] { model.sources.filter { $0.enabled && $0.last_error?.isEmpty == false } }
+    private var failedRenewals: [Sideload] { model.sideloads.filter { $0.last_error?.isEmpty == false } }
+    private var hasProblems: Bool { model.lastError != nil || !brokenSources.isEmpty || !failedRenewals.isEmpty }
 
     var body: some View {
         NavigationStack {
-            List {
-                if let err = model.lastError {
-                    Section { Label(err, systemImage: "wifi.exclamationmark").foregroundStyle(.orange).font(.callout) }
-                }
-
-                Section { hero }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-
-                Section {
-                    if expiring.isEmpty {
-                        Text("Noch keine Apps mit Apple-ID installiert.").foregroundStyle(.secondary)
-                    }
-                    ForEach(expiring.prefix(6)) { s in
-                        SideloadRow(sideload: s, compact: true)
-                    }
-                    if !model.sideloads.filter({ $0.via != "safari" }).isEmpty {
-                        Button {
-                            refreshAll()
-                        } label: {
-                            Label("Alle Apps erneuern", systemImage: "arrow.clockwise.circle.fill")
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("Gültigkeit")
-                        Spacer()
-                        if model.sideloads.count > 6 { Button("Alle") { tab = .appleid }.font(.caption) }
-                    }
-                }
-
-                Section("Schnellzugriff") {
-                    Button { tab = .library } label: { Label("App installieren", systemImage: "arrow.down.app") }
-                    Button { tab = .appleid } label: { Label("SideStore / LiveContainer", systemImage: "person.badge.key") }
-                    Button { tab = .devices } label: { Label("Geräte & Pairing-Dateien", systemImage: "link.badge.plus") }
-                }
-
-                if !model.appleTVs.isEmpty || !model.iPhones.isEmpty {
-                    Section("Geräte") {
-                        ForEach(model.devices) { d in
-                            HStack {
-                                Image(systemName: d.isTV ? "appletv.fill" : "iphone").frame(width: 24).foregroundStyle(.tint)
-                                VStack(alignment: .leading) {
-                                    Text(d.title)
-                                    if let os = d.ios, !os.isEmpty {
-                                        Text((d.isTV ? "tvOS " : "iOS ") + os).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                let n = model.sideloads.filter { $0.udid == d.udid }.count
-                                if n > 0 { Badge(text: "\(n) \(n == 1 ? "App" : "Apps")") }
-                            }
-                        }
-                    }
-                }
+            GlassScreen {
+                tiles
+                if !installed.updates.isEmpty { updates }
+                if hasProblems { problems }
+                if !expiring.isEmpty { expiry }
+                GlassHeader("Zuletzt hinzugefügt", "clock")
+                recent
             }
-            .listStyle(.insetGrouped)
             .navigationTitle("Übersicht")
+            .navigationSubtitle(subtitle)
             .refreshable { await model.reload() }
-            .overlay { if model.loading && model.apple == nil { ProgressView() } }
-            .sheet(item: $job) { h in
-                JobSheet(handle: h) { _ in Task { await model.loadApple() } }
-            }
+            .overlay { if model.loading && model.apps.isEmpty { ProgressView() } }
+            .navigationDestination(for: AppItem.self) { AppDetailView(appID: $0.id, initial: $0) }
+            .sheet(item: $job) { h in JobSheet(handle: h) { _ in Task { await model.loadApple() } } }
             .actionRunner(runner)
         }
     }
 
-    private var hero: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.credentials.flatMap { URL(string: $0.server)?.host } ?? "ipa-source")
-                        .font(.headline)
-                    Text(model.serverVersion.map { "ipa-source \($0)" } ?? "verbinde …")
-                        .font(.caption).foregroundStyle(.white.opacity(0.8))
-                }
-                Spacer()
-                Image(systemName: model.lastError == nil ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .font(.title2)
-            }
-            if let next = model.nextExpiry, let exp = next.expiry {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Läuft als Nächstes ab").font(.caption).foregroundStyle(.white.opacity(0.8))
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(next.title).font(.title3.bold()).lineLimit(1)
-                        Spacer()
-                        Text(ExpiryLabel.text(exp.timeIntervalSinceNow)).font(.title3.bold().monospacedDigit())
-                    }
-                }
-            }
-            HStack(spacing: 0) {
-                stat("\(model.counts?.apps ?? model.apps.count)", "Apps")
-                stat("\(model.counts?.builds ?? 0)", "Builds")
-                stat("\(model.sideloads.count)", "Apple-ID")
-                stat("\(model.devices.count)", "Geräte")
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(18)
-        .background(
-            LinearGradient(colors: [Color.accentColor, Color(red: 0.61, green: 0.42, blue: 0.94)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    private var subtitle: String {
+        [model.credentials.flatMap { URL(string: $0.server)?.host }, model.serverVersion.map { "Server \($0)" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func stat(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.title3.bold().monospacedDigit())
-            Text(label).font(.caption2).foregroundStyle(.white.opacity(0.8))
+    private var tiles: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 12) {
+            Button { tab = .library } label: {
+                StatTile(title: "Bibliothek", symbol: "square.stack.3d.up", value: "\(model.counts?.apps ?? model.apps.count)",
+                         caption: "\(model.counts?.builds ?? 0) Builds", color: .blue)
+            }
+            Button { tab = .installed } label: {
+                StatTile(title: "Updates", symbol: "arrow.down.app", value: installed.checked == nil ? "–" : "\(installed.updates.count)",
+                         caption: installed.checked == nil ? "noch nicht geprüft" : "für \(installed.apps.filter { $0.app_id != nil }.count) Apps",
+                         color: installed.updates.isEmpty ? .green : .orange)
+            }
+            Button { tab = .installed } label: {
+                StatTile(title: "Ablauf", symbol: "hourglass", value: expiryValue, caption: model.nextExpiry?.title ?? "keine Apple-ID-Apps",
+                         color: expiryColor)
+            }
+            Button { tab = .devices } label: {
+                StatTile(title: "Geräte", symbol: "iphone.and.arrow.forward", value: "\(model.devices.count)",
+                         caption: store.pairing == nil ? "iPhone nicht gekoppelt" : "iPhone gekoppelt", color: .purple)
+            }
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
+    }
+
+    private var expiryValue: String {
+        guard let e = model.nextExpiry?.expiry else { return "–" }
+        let h = Int(e.timeIntervalSinceNow / 3600)
+        return h < 0 ? "abgelaufen" : h < 48 ? "\(h) Std." : "\(h / 24) Tage"
+    }
+    private var expiryColor: Color {
+        guard let e = model.nextExpiry?.expiry else { return .teal }
+        return e.timeIntervalSinceNow < 24 * 3600 ? .red : e.timeIntervalSinceNow < 72 * 3600 ? .orange : .teal
+    }
+
+    @ViewBuilder private var updates: some View {
+        GlassHeader(title: "Updates", symbol: "arrow.down.app") {
+            Button("Alle zeigen") { tab = .installed }
+        }
+        ForEach(installed.updates.prefix(3)) { a in InstalledRow(item: a) }
+    }
+
+    @ViewBuilder private var problems: some View {
+        GlassHeader("Probleme", "exclamationmark.triangle")
+        if let e = model.lastError {
+            GlassCard { GlassRow(symbol: "wifi.exclamationmark", title: "Server", subtitle: e, color: .orange, chevron: false) }
+        }
+        ForEach(brokenSources) { s in
+            NavigationLink { SourceDetailView(sourceID: s.id) } label: {
+                GlassCard { GlassRow(symbol: "shippingbox", title: s.title, subtitle: s.last_error, color: .red) }
+            }
+            .buttonStyle(.plain)
+        }
+        ForEach(failedRenewals) { s in
+            Button { tab = .installed } label: {
+                GlassCard { GlassRow(symbol: "arrow.clockwise", title: "\(s.title) nicht erneuert", subtitle: s.last_error, color: .red) }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder private var expiry: some View {
+        GlassHeader(title: "Läuft bald ab", symbol: "hourglass") {
+            if model.sideloads.contains(where: { $0.via != "safari" }) { Button("Alle erneuern") { refreshAll() } }
+        }
+        GlassCard {
+            VStack(spacing: 14) {
+                ForEach(expiring.prefix(4)) { SideloadRow(sideload: $0, compact: true) }
+            }
+        }
+    }
+
+    @ViewBuilder private var recent: some View {
+        let items = model.apps.filter { $0.latest != nil }.sorted { ($0.latest?.date ?? "") > ($1.latest?.date ?? "") }.prefix(5)
+        if items.isEmpty {
+            GlassEmpty(title: "Bibliothek ist leer", symbol: "square.stack.3d.up", text: "Füge eine Quelle hinzu oder lade eine IPA hoch.") {
+                Button("Zur Bibliothek") { tab = .library }.buttonStyle(.glassProminent)
+            }
+        }
+        ForEach(items) { app in
+            NavigationLink(value: app) { AppRow(app: app, showDate: true) }.buttonStyle(.plain)
+        }
     }
 
     private func refreshAll() {
         runner.run("Starte Erneuerung …") {
             guard let api = model.api else { throw APIError.notConfigured }
-            let id = try await api.refreshAll()
-            job = JobHandle(id: id, kind: .apple, title: "Alle erneuern")
+            job = JobHandle(id: try await api.refreshAll(), kind: .apple, title: "Alle erneuern")
         }
     }
 }
