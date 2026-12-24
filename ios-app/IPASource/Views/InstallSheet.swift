@@ -12,9 +12,15 @@ struct InstallSheet: View {
     @Environment(\.openURL) private var openURL
 
     enum Method: String, CaseIterable, Identifiable {
-        case appleID, cert
+        case appleID, cert, onDevice
         var id: String { rawValue }
-        var title: String { self == .appleID ? "Apple-ID" : "Eigenes Zertifikat" }
+        var title: String {
+            switch self {
+            case .appleID: return "Apple-ID"
+            case .cert: return "Zertifikat"
+            case .onDevice: return "Dieses iPhone"
+            }
+        }
     }
 
     @State private var method: Method = .appleID
@@ -27,6 +33,10 @@ struct InstallSheet: View {
     @State private var status: String?
     @State private var error: String?
     @State private var job: JobHandle?
+    @State private var odSigning = "local:"
+    @State private var delivery: OnDevice.Delivery = .direct
+    @ObservedObject private var od = OnDevice.shared
+    @ObservedObject private var store = DeviceStore.shared
 
     private var isTV: Bool { build.isTV || app.isTV }
     private var usableCerts: [Cert] {
@@ -48,13 +58,15 @@ struct InstallSheet: View {
 
                 Section {
                     Picker("Signieren mit", selection: $method) {
-                        ForEach(Method.allCases) { Text($0.title).tag($0) }
+                        ForEach(Method.allCases.filter { !(isTV && $0 == .onDevice) }) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                 } footer: {
                     Text(method == .appleID
                          ? "Kostenlose Apple-ID: 7 Tage gültig, höchstens 3 Apps gleichzeitig. ipa-source erneuert automatisch."
-                         : "Mit deinem eigenen Zertifikat signiert der Server (zsign). Gültig, solange Zertifikat und Profil gültig sind.")
+                         : method == .cert
+                         ? "Mit deinem eigenen Zertifikat signiert der Server (zsign). Gültig, solange Zertifikat und Profil gültig sind."
+                         : "Signieren und installieren direkt auf diesem iPhone – mit einem Zertifikat auf dem iPhone oder auf dem Server.")
                 }
 
                 if isTV {
@@ -78,6 +90,24 @@ struct InstallSheet: View {
                     if isTV || target.via != "safari" {
                         Toggle("Automatisch erneuern", isOn: $autoRefresh)
                     }
+                case .onDevice:
+                    Section {
+                        Picker("Zertifikat", selection: $odSigning) {
+                            ForEach(store.certs) { Text("\($0.name) (iPhone)").tag("local:\($0.id)") }
+                            ForEach(usableCerts) { Text("\($0.name) (Server)").tag("server:\($0.id)") }
+                        }
+                        if store.certs.isEmpty {
+                            NavigationLink("Zertifikat auf dem iPhone hinzufügen") { LocalCertsView() }
+                        }
+                    } header: { Text("Signieren") }
+                    DeliveryPicker(delivery: $delivery)
+                    if let b = od.busy {
+                        Section {
+                            HStack { ProgressView(); Text(b).font(.callout) }
+                            if let p = od.progress { ProgressView(value: p) }
+                        }
+                    }
+                    if let e = od.lastError { Section { Text(e).foregroundStyle(.red).font(.callout) } }
                 case .cert:
                     Section {
                         if usableCerts.isEmpty {
@@ -126,7 +156,15 @@ struct InstallSheet: View {
             return isTV ? tvPairingID != nil : target.isValid
         case .cert:
             return certID != nil && (!isTV || tvPairingID != nil)
+        case .onDevice:
+            return odSigningValue != nil && od.busy == nil && (delivery == .safari || store.pairing != nil)
         }
+    }
+
+    private var odSigningValue: OnDevice.Signing? {
+        if odSigning.hasPrefix("local:"), let c = store.certs.first(where: { "local:\($0.id)" == odSigning }) { return .local(c) }
+        if odSigning.hasPrefix("server:"), let id = Int(odSigning.dropFirst(7)) { return .server(id) }
+        return nil
     }
 
     private func preselect() {
@@ -135,6 +173,8 @@ struct InstallSheet: View {
         tvPairingID = tvPairingID ?? model.appleTVs.first?.pairing_id
         certID = certID ?? (usableCerts.first(where: { $0.is_default == true }) ?? usableCerts.first)?.id
         if model.accounts.isEmpty && !usableCerts.isEmpty { method = .cert }
+        if let c = store.certs.first { odSigning = "local:\(c.id)" }
+        else if let c = usableCerts.first { odSigning = "server:\(c.id)" }
     }
 
     private func start() async {
@@ -157,6 +197,10 @@ struct InstallSheet: View {
                 job = JobHandle(id: id, kind: .apple, title: app.name, openOTA: target.via == "safari")
             case (.cert, false):
                 try await signAndOpen(api)
+            case (.onDevice, _):
+                guard let sig = odSigningValue else { return }
+                let ok = await od.install(api: api, build: build, app: app, signing: sig, delivery: delivery) { openURL($0) }
+                if ok && delivery == .direct { dismiss() }
             }
         } catch {
             self.error = error.localizedDescription

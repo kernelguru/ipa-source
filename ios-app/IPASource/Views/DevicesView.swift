@@ -12,6 +12,11 @@ struct DevicesView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink { OnDeviceView() } label: { ThisDeviceRow() }
+                } footer: {
+                    Text("Koppeln, Pairing-Datei verteilen, signieren und installieren direkt auf diesem iPhone.")
+                }
                 if model.pairings.isEmpty && !model.loading {
                     Section {
                         Text("Noch keine Pairing-Dateien. iPhones koppelst du im Web-Admin per USB oder WLAN, ein Apple TV direkt hier.")
@@ -192,4 +197,21 @@ struct ShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+struct ThisDeviceRow: View {
+    @ObservedObject private var store = DeviceStore.shared
+    @ObservedObject private var vpn = VPN.shared
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "iphone.gen3").font(.title2).foregroundStyle(.tint).frame(width: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Dieses iPhone").font(.headline)
+                Text(store.pairing == nil ? "Nicht gekoppelt" : "Gekoppelt · VPN \(vpn.statusText.lowercased())")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
 }

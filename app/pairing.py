@@ -223,6 +223,27 @@ def _save(udid, kind, data: bytes, device: dict = None, **fields) -> int:
         return cur.lastrowid
 
 
+def import_file(kind: str, data: bytes, udid: str, *, name="", ios="", model="", ip="", rp_port=0,
+                host_name="") -> int:
+    """Pairing file made elsewhere (e.g. on the iPhone itself by the ipa-source app)."""
+    import plistlib
+    if kind not in ("rp", "lockdown"):
+        raise ValueError("kind muss rp oder lockdown sein")
+    if not data or len(data) > 256 * 1024:
+        raise ValueError("Pairing-Datei fehlt oder ist zu groß")
+    try:
+        pl = plistlib.loads(data)
+    except Exception:
+        pl = None
+    if kind == "lockdown" and not (isinstance(pl, dict) and "HostID" in pl):
+        raise ValueError("Keine Lockdown-Pairing-Datei (HostID fehlt)")
+    udid = (udid or "").strip() or (pl.get("UDID") if isinstance(pl, dict) else "") or ""
+    if not udid:
+        raise ValueError("UDID fehlt")
+    fields = {k: v for k, v in {"ip": ip, "rp_port": int(rp_port or 0), "host_name": host_name}.items() if v}
+    return _save(udid, kind, data, {"DeviceName": name, "ProductVersion": ios, "ProductType": model}, **fields)
+
+
 def device_class(model: str) -> str:
     return "appletv" if (model or "").startswith("AppleTV") else "iphone"
 

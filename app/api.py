@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import appleid, auth, certs, config, db, downloader, feed, github, pairing, providers, signing, store, sync, uploads
+from . import appleid, auth, certs, config, db, downloader, feed, github, localinstall, pairing, providers, signing, store, sync, uploads
 from . import ipa as ipa_mod
 from .db import jloads
 
@@ -928,6 +928,37 @@ async def pairing_discover(request):
 
 
 @endpoint("full")
+async def pairing_import(request):
+    """POST {kind: rp|lockdown, data_b64, udid, name?, ios?, model?, ip?, rp_port?, host_name?}"""
+    import base64 as _b64
+    b = await body(request)
+    try:
+        data = _b64.b64decode(str(b.get("data_b64") or ""), validate=True)
+    except Exception:
+        raise ApiError(400, "bad_data", "data_b64 ist kein gültiges Base64")
+    pid = await _pcall(pairing.import_file, str(b.get("kind") or "rp"), data, str(b.get("udid") or ""),
+                       name=str(b.get("name") or ""), ios=str(b.get("ios") or ""), model=str(b.get("model") or ""),
+                       ip=str(b.get("ip") or ""), rp_port=int(b.get("rp_port") or 0),
+                       host_name=str(b.get("host_name") or ""))
+    return JSONResponse(pairing.public(pairing._row(pid)), status_code=201)
+
+
+@endpoint("full")
+async def local_install(request):
+    """POST {url (127.0.0.1), bundle_id, version, title} -> manifest for a semi-local install from the app."""
+    b = await body(request)
+    try:
+        token = localinstall.create(str(b.get("url") or ""), str(b.get("bundle_id") or ""),
+                                    str(b.get("version") or ""), str(b.get("title") or ""))
+    except ValueError as e:
+        raise ApiError(400, "bad_request", str(e))
+    manifest = f"{feed.base_url(request)}/install/{token}/manifest.plist"
+    return JSONResponse({"manifest_url": manifest, "ota_ready": manifest.startswith("https://"),
+                         "itms_url": "itms-services://?action=download-manifest&url=" + urllib.parse.quote(manifest, safe="")},
+                        status_code=201)
+
+
+@endpoint("full")
 async def pairing_wifi(request):
     jid = await _pcall(pairing.start_wifiaccept)
     return JSONResponse({"job": jid}, status_code=202)
@@ -1236,6 +1267,8 @@ def routes():
         Route(p + "/sideloads/{id:int}/refresh", sideload_refresh, methods=["POST"]),
         Route(p + "/pairing", pairing_status, methods=["GET"]),
         Route(p + "/pairing/usb", pairing_usb, methods=["POST"]),
+        Route(p + "/pairing/import", pairing_import, methods=["POST"]),
+        Route(p + "/local-install", local_install, methods=["POST"]),
         Route(p + "/pairing/wifi", pairing_wifi, methods=["POST"]),
         Route(p + "/pairing/discover", pairing_discover, methods=["GET"]),
         Route(p + "/pairing/atv", pairing_atv, methods=["POST"]),

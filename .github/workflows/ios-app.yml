@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["ios-v*"]
-    paths: ["ios-app/**", ".github/workflows/ios-app.yml"]
+    paths: ["ios-app/**", "helpers/ipas-core/**", "helpers/vendor/**", ".github/workflows/ios-app.yml"]
   workflow_dispatch:
 
 permissions:
@@ -45,6 +45,25 @@ jobs:
           echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           xcodebuild -version
 
+      - name: Rust für iOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: helpers/ipas-core
+
+      - name: Kern bauen (ipas-core, Rust → libipascore.a)
+        working-directory: helpers/ipas-core
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: |
+          set -o pipefail
+          cargo build --release --target aarch64-apple-ios 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 200
+          cp target/aarch64-apple-ios/release/libipascore.a ../../ios-app/Core/
+          ls -la ../../ios-app/Core
+
       - name: Projekt erzeugen
         run: |
           brew install xcodegen
@@ -67,6 +86,12 @@ jobs:
           APP="build/$APP_NAME.xcarchive/Products/Applications/$APP_NAME.app"
           test -d "$APP" || { echo "::error::$APP nicht gefunden"; exit 1; }
           test -d "$APP/PlugIns/IPASourceShare.appex" || { echo "::error::Teilen-Erweiterung fehlt"; exit 1; }
+          test -d "$APP/PlugIns/IPASourceTunnel.appex" || { echo "::error::VPN-Erweiterung fehlt"; exit 1; }
+          # Entitlements ad hoc einbetten, damit Signierer (Feather, zsign, ipa-source) sie sehen
+          codesign --force --sign - --entitlements Tunnel/IPASourceTunnel.entitlements "$APP/PlugIns/IPASourceTunnel.appex"
+          codesign --force --sign - "$APP/PlugIns/IPASourceShare.appex"
+          codesign --force --sign - --entitlements IPASource/IPASource.entitlements "$APP"
+          codesign -d --entitlements - "$APP" 2>/dev/null | head -20 || true
           mkdir -p dist/unsigned/Payload
           cp -R "$APP" dist/unsigned/Payload/
           (cd dist/unsigned && zip -qry "../ipa-source-$VERSION-$BUILD_NUMBER-unsigned.ipa" Payload)

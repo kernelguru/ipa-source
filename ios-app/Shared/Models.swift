@@ -201,6 +201,7 @@ struct Signed: Decodable, Identifiable {
     let cert_name: String?
     let itms_url: String?
     let install_page: String?
+    let download_url: String?
     let ota_ready: Bool?
 }
 

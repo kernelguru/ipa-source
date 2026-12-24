@@ -13,7 +13,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import api, appleid, auth, config, db, feed, signing, store, sync, webdav
+from . import api, appleid, auth, config, db, feed, localinstall, signing, store, sync, webdav
 
 STATIC = Path(__file__).parent / "static"
 
@@ -178,6 +178,11 @@ Große Apps brauchen WLAN und etwas Geduld.</div>
 
 
 async def install_manifest(request: Request):
+    if request.path_params["token"].startswith("lm-"):
+        e = localinstall.get(request.path_params["token"])
+        if not e:
+            return Response(status_code=404)
+        return Response(localinstall.manifest(e), media_type="application/xml", headers={"Cache-Control": "no-store"})
     sl = appleid.ota_entry(request.path_params["token"])
     if sl:
         return Response(appleid.ota_manifest(sl, feed.base_url(request)), media_type="application/xml",

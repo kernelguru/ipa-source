@@ -99,6 +99,22 @@ def main():
              f"\r\n--{boundary}--\r\n".encode()
         st, d = call("POST", "/api/v1/uploads", raw=mp, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
         check(st == 201 and d["app"]["build_count"] == 2, "multipart upload via session")
+        # pairing file made on the iPhone itself + semi-local install manifest
+        import base64 as _b64, plistlib as _pl
+        rp = _pl.dumps({"identifier": "ipa-source", "public_key": b"x", "private_key": b"y"})
+        st, pr = call("POST", "/api/v1/pairing/import", {"kind": "rp", "udid": "00008150-000A1B2C3D4E5F60",
+                      "name": "Marcs iPhone", "ios": "27.0.1", "model": "iPhone18,1", "rp_port": 49152,
+                      "host_name": "ipa-source", "data_b64": _b64.b64encode(rp).decode()})
+        check(st == 201 and pr.get("name") == "Marcs iPhone" and pr.get("kind") == "rp", f"pairing import ({st} {pr})")
+        st, lm = call("POST", "/api/v1/local-install", {"url": "http://127.0.0.1:8123/app.ipa", "bundle_id": "x.y",
+                      "version": "1.0", "title": "X"})
+        check(st == 201 and "/install/lm-" in lm.get("manifest_url", ""), "local-install manifest created")
+        st, _ = call("POST", "/api/v1/local-install", {"url": "http://evil.example/app.ipa", "bundle_id": "x.y"})
+        check(st == 400, "local-install rejects non-local URL")
+        path = "/" + lm["manifest_url"].split("/", 3)[3]
+        with urllib.request.urlopen(BASE + path) as r:
+            mf = _pl.loads(r.read())
+        check(mf["items"][0]["assets"][0]["url"] == "http://127.0.0.1:8123/app.ipa", "local manifest served")
         st, e = call("POST", f"/api/v1/apps/{d['app']['id']}/sync")
         check(st == 400 and e["error"]["code"] == "no_source", "app sync without source -> 400")
 
