@@ -80,7 +80,7 @@ jobs:
         run: |
           for f in shots/*.png; do
             sips -Z 1000 -s format jpeg -s formatOptions 60 "$f" --out s.jpg >/dev/null
-            echo "@@IMG $(basename $f .png) $(base64 -i s.jpg | tr -d '\n')"
+            base64 -i s.jpg | tr -d '\n' | fold -w 20000 | while read -r l || [ -n "$l" ]; do echo "@@IMG $(basename $f .png) $l"; done
           done
           tail -c 1500 shots/server.log; head -c 3000 shots/faults.txt
       - uses: actions/upload-artifact@v4

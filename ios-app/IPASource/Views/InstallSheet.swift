@@ -75,7 +75,10 @@ struct InstallSheet: View {
             }
             .safeAreaInset(edge: .bottom) { action }
             .onAppear(perform: prepare)
-            .onChange(of: target) { pickIdentity() }
+            .onChange(of: identities.map(\.key), initial: true) { pickIdentity() }
+            .onChange(of: model.devices) {
+                if devicePairing == nil { devicePairing = (isTV ? model.appleTVs : model.iPhones).first?.pairing_id }
+            }
             .sheet(item: $job, onDismiss: { dismiss() }) { h in
                 JobSheet(handle: h) { _ in Task { await model.loadApple() } }
             }
@@ -218,7 +221,12 @@ struct InstallSheet: View {
         }
         options = app.sign_options ?? model.signInfo?.defaults ?? SignOptions()
         pickIdentity()
-        if model.signInfo == nil { Task { await model.loadSignInfo() } }
+        if model.signInfo == nil {
+            Task {
+                await model.loadSignInfo()
+                if app.sign_options == nil, options.values.isEmpty { options = model.signInfo?.defaults ?? SignOptions() }
+            }
+        }
     }
 
     private func pickIdentity() {
