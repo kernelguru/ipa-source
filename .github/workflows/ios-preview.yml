@@ -50,10 +50,13 @@ jobs:
           export IPAS_TWEAK_BIN=$PWD/helpers/ipas-tweak/target/release/ipas-tweak
           python ios-app/preview/seed.py
           python -m uvicorn app.main:app --port 18999 > server.log 2>&1 &
-          sleep 6
+          sleep 25
+          # Fehlertext nach dem ersten Abgleich wieder setzen
+          python -c "import sqlite3,os;c=sqlite3.connect(os.environ['DATA_DIR']+'/ipa-source.db');c.execute(\"UPDATE sources SET last_error='GitHub: Limit erreicht, nächster Versuch in 15 Min.' WHERE repo LIKE 'xenios%'\");c.commit()"
           T=$(curl -s -X POST localhost:18999/api/v1/auth/token -H 'Content-Type: application/json' \
             -d '{"username":"admin","password":"password123"}' | python -c "import json,sys;print(json.load(sys.stdin)['token'])")
           I='[{"bundle_id":"de.klemenz.netzvogel","name":"Netzvogel","version":"0.1.5","build":"28"},{"bundle_id":"com.kernelguru.pangolinadmin","name":"Pangolin Admin","version":"0.1.0","build":"12"},{"bundle_id":"com.kernelguru.shellwave","name":"Shellwave","version":"2.3.0","build":"58"},{"bundle_id":"com.stik.sj.AB12CD34EF","name":"StikDebug","version":"2.4.1","build":"2"},{"bundle_id":"net.whatsapp","name":"WhatsApp","version":"26.40","build":"1"}]'
+          I=$(echo "$I" | base64 | tr -d '\n')
           xcrun simctl list devices available | grep iPhone
           D=$(xcrun simctl list devices available | grep -E "iPhone 17( Pro)? \(" | tail -1 | grep -oE "[0-9A-F-]{36}")
           xcrun simctl boot $D && xcrun simctl bootstatus $D -b
@@ -65,10 +68,10 @@ jobs:
             n=$1; shift
             xcrun simctl terminate $D com.kernelguru.ipasource 2>/dev/null || true
             xcrun simctl launch $D com.kernelguru.ipasource -demoServer http://127.0.0.1:18999 -demoToken "$T" -demoInstalled "$I" "$@"
-            sleep ${WAIT:-7}
+            sleep ${WAIT:-12}
             xcrun simctl io $D screenshot shots/$n.png
           }
-          WAIT=30 shot warmup
+          WAIT=90 shot warmup
           for t in overview library installed devices more; do shot tab-$t -demoTab $t; done
           for s in app install options ondevice sources login; do shot $s -demoScreen $s; done
           xcrun simctl ui $D appearance light

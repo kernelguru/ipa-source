@@ -10,7 +10,7 @@ enum Demo {
         try? DeviceStore.shared.setPairing(.init(udid: "00008150-000A1B2C3D4E5F60", name: "Marcs iPhone", model: "iPhone18,3", ios: "27.0.1",
                                                  identifier: "ipa-source", hostName: "ipa-source", rpPort: 49152, created: Date(),
                                                  uploadedPairingID: 1), data: Data("demo".utf8))
-        if let d = value("demoInstalled")?.data(using: .utf8) { InstalledStore.shared.demo(d) }
+        if let d = value("demoInstalled").flatMap({ Data(base64Encoded: $0) }) { InstalledStore.shared.demo(d) }
     }
 }
 

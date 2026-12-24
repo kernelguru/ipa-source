@@ -85,11 +85,11 @@ struct SideloadsSection: View {
             }
             ForEach(grouped, id: \.0) { group in
                 GlassHeader(group.0, "iphone")
-                ForEach(group.1) { s in card(s) }
+                ForEach(group.1, id: \.rowID) { s in card(s) }
             }
             if !model.accounts.isEmpty {
                 GlassHeader("Apple-Accounts", "person.crop.circle")
-                ForEach(model.accounts) { a in
+                ForEach(model.accounts, id: \.rowID) { a in
                     GlassCard {
                         GlassRow(symbol: "apple.logo", title: a.email,
                                  subtitle: (a.last_error?.isEmpty == false ? a.last_error : nil) ?? a.team_name ?? a.name,

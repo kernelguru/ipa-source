@@ -38,7 +38,7 @@ struct LibraryView: View {
                         }
                     }
                 }
-                ForEach(filtered) { app in
+                ForEach(filtered, id: \.rowID) { app in
                     NavigationLink(value: app) { AppRow(app: app) }.buttonStyle(.plain)
                 }
             }
@@ -168,7 +168,7 @@ struct AppDetailView: View {
             }
             GlassHeader("Builds", "shippingbox")
             if let builds = current.builds {
-                ForEach(builds) { b in
+                ForEach(builds, id: \.rowID) { b in
                     Button { installBuild = b } label: { GlassCard(padding: 14) { BuildRow(build: b) } }.buttonStyle(.plain)
                 }
             } else { ProgressView() }

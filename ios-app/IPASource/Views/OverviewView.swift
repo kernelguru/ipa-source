@@ -85,13 +85,13 @@ struct OverviewView: View {
         if let e = model.lastError {
             GlassCard { GlassRow(symbol: "wifi.exclamationmark", title: "Server", subtitle: e, color: .orange, chevron: false) }
         }
-        ForEach(brokenSources) { s in
+        ForEach(brokenSources, id: \.rowID) { s in
             NavigationLink { SourceDetailView(sourceID: s.id) } label: {
                 GlassCard { GlassRow(symbol: "shippingbox", title: s.title, subtitle: s.last_error, color: .red) }
             }
             .buttonStyle(.plain)
         }
-        ForEach(failedRenewals) { s in
+        ForEach(failedRenewals, id: \.rowID) { s in
             Button { tab = .installed } label: {
                 GlassCard { GlassRow(symbol: "arrow.clockwise", title: "\(s.title) nicht erneuert", subtitle: s.last_error, color: .red) }
             }
@@ -105,7 +105,7 @@ struct OverviewView: View {
         }
         GlassCard {
             VStack(spacing: 14) {
-                ForEach(expiring.prefix(4)) { SideloadRow(sideload: $0, compact: true) }
+                ForEach(expiring.prefix(4), id: \.rowID) { SideloadRow(sideload: $0, compact: true) }
             }
         }
     }
@@ -117,7 +117,7 @@ struct OverviewView: View {
                 Button("Zur Bibliothek") { tab = .library }.buttonStyle(.glassProminent)
             }
         }
-        ForEach(items) { app in
+        ForEach(items, id: \.rowID) { app in
             NavigationLink(value: app) { AppRow(app: app, showDate: true) }.buttonStyle(.plain)
         }
     }

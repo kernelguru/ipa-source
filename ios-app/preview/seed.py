@@ -50,7 +50,7 @@ for i, (bid, name, ver, build, rgb) in enumerate([
         ("xenios.app", "XeniOS", "0.9", "120", (60, 170, 70))]):
     store.import_ipa(ipa(bid, name, ver, build, rgb), origin="upload", filename=f"{name}.ipa", date=iso(hours=-i * 9 - 2))
 for repo, err in (("kernelguru/netzvogel", ""), ("kernelguru/pangolin-admin-", ""), ("xenios-jp/XeniOS", "GitHub: Limit erreicht")):
-    db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, last_sync_at, last_error, created_at) VALUES('github',?,1,1,?,?,?)",
+    db.execute("INSERT INTO sources(kind, repo, use_releases, use_artifacts, last_sync_at, last_error, created_at) VALUES('github',?,0,0,?,?,?)",
                repo, iso(minutes=-20), err, db.now())
 udid = "00008150-000A1B2C3D4E5F60"
 from app import pairing  # noqa: E402

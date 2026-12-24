@@ -65,6 +65,8 @@ struct ServerStatus: Decodable {
 // MARK: - Quellen (GitHub, Gitea/Forgejo, Codeberg)
 
 struct Source: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "source-\(id)" }
     let id: Int
     let kind: String
     let repo: String
@@ -127,6 +129,8 @@ struct AppSyncResponse: Decodable { let queued: Int?; let sources: [String]? }
 // MARK: - Bibliothek
 
 struct Build: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "build-\(id)" }
     let id: Int
     let app_id: Int?
     let source_id: Int?
@@ -151,6 +155,8 @@ struct Build: Decodable, Identifiable, Hashable {
 }
 
 struct AppItem: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "app-\(id)" }
     let id: Int
     let bundle_id: String
     let name: String
@@ -210,6 +216,8 @@ struct Signed: Decodable, Identifiable {
 // MARK: - Apple-ID
 
 struct AppleAccount: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "account-\(id)" }
     let id: Int
     let email: String
     let name: String?
@@ -226,6 +234,8 @@ struct SideloadSource: Codable, Hashable {
 }
 
 struct Sideload: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "sideload-\(id)" }
     let id: Int
     let account_id: Int
     let email: String?
@@ -314,6 +324,8 @@ struct JobRef: Decodable { let job: String }
 // MARK: - Pairing / Geräte
 
 struct Pairing: Decodable, Identifiable, Hashable {
+    /// Eindeutig auch neben anderen Listen im selben Bildschirm.
+    var rowID: String { "pairing-\(id)" }
     let id: Int
     let udid: String
     let kind: String

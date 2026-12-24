@@ -20,7 +20,7 @@ struct DevicesView: View {
                         Button("Apple TV koppeln") { showPairTV = true }.buttonStyle(.glass)
                     }
                 }
-                ForEach(model.pairings) { p in
+                ForEach(model.pairings, id: \.rowID) { p in
                     GlassCard {
                         HStack(alignment: .top) {
                             PairingRow(pairing: p)
