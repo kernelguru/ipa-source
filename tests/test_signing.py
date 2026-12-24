@@ -243,6 +243,9 @@ def main():
               and inf["CADisableMinimumFrameDurationOnPhone"] is True
               and inf["CFBundleIdentifier"] == f"de.test.signing.{so['suffix']}", "Info.plist switches applied")
 
+        st, r = call("PUT", f"/api/v1/apps/{d0['app']['id']}/sign-options", {"options": {}})
+        check(st == 200 and r["sign_options"] == {}, "everything off is remembered (not replaced by the defaults)")
+
         st, ins = call("GET", f"/api/v1/builds/{build_id}/inspect")
         check(st == 200 and "dylibs" in ins and "files" in ins, f"build contents listed ({ins})")
 

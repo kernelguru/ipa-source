@@ -186,11 +186,17 @@ Es erkennt einen abgestürzten **und** einen hängenden usbmuxd (Prozess da, abe
 
 Ohne USB funktioniert immer die Installation per Link (OTA).
 
-**File Picker Fix (optional):** Im Signier-Dialog anhakbar und pro App gemerkt. Er schleust
-`FilePickerFix.dylib` in die App ein, die den Datei-Dialog auf „Kopie importieren“ umstellt. Damit verschwinden
-„keine Berechtigung“-Fehler beim Import in Sideload-Apps (z. B. Emulatoren). Ordner-Auswahl bleibt unverändert,
-importierte Dateien werden kopiert, kurzzeitig also doppelt gespeichert. Quelle: `fixes/filepicker/FilePickerFix.m`,
-gebaut vom Workflow `fixes.yml` auf einem macOS-Runner (nur bei Änderungen, das Ergebnis liegt in `fixes/bin/`).
+**Optionen und Tweaks:** Im Signier-Dialog (und in der iOS-App) wählbar, pro App gemerkt, Standardwerte unter
+„Signieren“. Schalter: File Picker Fix, Game Mode, ProMotion, Dateifreigabe, Dokumente-Browser, iPad-Vollbild,
+Hell/Dunkel, Liquid Glass an/aus, Mindest-iOS, Zusatz an der Bundle-ID, URL-Schemes oder Watch-App entfernen,
+Name und Version. Eigene **Tweaks** (`.dylib`, `.deb`) lädst du einmal hoch und hakst sie pro App an. Braucht ein Tweak
+Substrate, kommt automatisch [ElleKit](https://github.com/tealbathingsuit/ellekit) mit (BSD-Lizenz, `fixes/bin/`).
+Die Arbeit macht `helpers/ipas-tweak` (Rust), derselbe Code steckt in der iOS-App. Bei Apple-ID-Installationen
+gelten nur die einfachen Schalter.
+
+Der *File Picker Fix* stellt den Datei-Dialog auf „Kopie importieren“ um, damit verschwinden
+„keine Berechtigung“-Fehler beim Import. Ordner-Auswahl bleibt unverändert, Dateien liegen kurzzeitig doppelt.
+Quelle: `fixes/filepicker/FilePickerFix.m`, gebaut vom Workflow `fixes.yml`.
 
 Pro App und Zertifikat wird nur die neueste signierte Kopie aufbewahrt (`/data/signed`).
 

@@ -1,9 +1,11 @@
 # ipa-source für iOS
 
-Native SwiftUI-App (ab iOS 17) als Fernbedienung für den ipa-source-Server.
+Native SwiftUI-App im Liquid-Glass-Design (ab iOS 26) als Fernbedienung für den ipa-source-Server.
 
 - **Übersicht:** Serverstatus, Ablauf der Apple-ID-Apps, „Alle erneuern“
 - **Bibliothek:** iOS- und tvOS-Apps, installieren per Apple-ID (WLAN, USB, Safari), mit eigenem Zertifikat (Safari) oder aufs Apple TV
+- **Installiert:** Apps auf diesem iPhone mit Version, verfügbare Updates einzeln oder alle auf einmal
+- **Optionen und Tweaks:** Signier-Schalter wie bei Feather, eigene .dylib/.deb, Name, Icon, Bundle-ID; pro App oder als Standard
 - **Apple-ID:** SideStore / LiveContainer installieren, erneuern, Automatik an/aus, 2FA in der App
 - **Geräte:** Pairing-Dateien mit UDID, „WLAN prüfen“, Datei teilen, Apple TV koppeln (PIN)
 - **Mitteilungen:** lokale Erinnerung vor dem Ablauf (ohne Push-Server), Hintergrundabgleich, Meldung bei fehlgeschlagener Erneuerung
@@ -31,3 +33,7 @@ Lokal: `brew install xcodegen && cd ios-app && xcodegen generate && open IPASour
 ## Anmeldung
 
 Server-URL plus Benutzer und Passwort (die App legt ein eigenes API-Token an) oder direkt ein API-Token mit Scope `full`. Steht vor dem Server ein Login des Reverse-Proxys (z. B. Pangolin-SSO), muss `/api/` davon ausgenommen sein. Die Teilen-Erweiterung übernimmt die Anmeldung, wenn die Signatur eine gemeinsame Keychain-Gruppe erlaubt, sonst fragt sie einmal selbst nach Server und Token.
+
+## Bildschirmfotos
+
+`.github/workflows/ios-preview.yml` startet die App bei einem Push auf `preview/**` im Simulator gegen einen Server mit Beispieldaten und legt Bilder aller Bildschirme als Artefakt ab.

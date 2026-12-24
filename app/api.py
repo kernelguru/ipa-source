@@ -823,6 +823,19 @@ async def sign_options(request):
 
 
 @endpoint("full")
+async def app_sign_options(request):
+    """PUT {options: {...}} -> remember the choice for this app (the iOS app signs without the server)."""
+    aid = int(request.path_params["id"])
+    get_or_404("SELECT id FROM apps WHERE id = ?", aid)
+    b = await body(request)
+    try:
+        tweaks.remember(aid, tweaks.normalize(b.get("options") if isinstance(b.get("options"), dict) else {}))
+    except (ValueError, TypeError) as e:
+        raise ApiError(400, "invalid", str(e))
+    return JSONResponse({"sign_options": tweaks.app_options(db.one("SELECT * FROM apps WHERE id = ?", aid))})
+
+
+@endpoint("full")
 async def tweaks_list(request):
     """GET -> library; PUT ?filename=&name= with the raw .dylib/.deb as body -> add."""
     if request.method == "GET":
@@ -1305,6 +1318,7 @@ def routes():
         Route(p + "/certs", certs_list, methods=["GET", "POST"]),
         Route(p + "/certs/{id:int}", cert_detail, methods=["PATCH", "DELETE"]),
         Route(p + "/builds/{id:int}/sign", build_sign, methods=["POST"]),
+        Route(p + "/apps/{id:int}/sign-options", app_sign_options, methods=["PUT"]),
         Route(p + "/sign-options", sign_options, methods=["GET", "PUT"]),
         Route(p + "/tweaks", tweaks_list, methods=["GET", "PUT"]),
         Route(p + "/tweaks/{id:int}", tweak_detail, methods=["GET", "DELETE"]),

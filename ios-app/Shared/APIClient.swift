@@ -164,6 +164,9 @@ final class APIClient: @unchecked Sendable {
     func setDefaults(_ o: SignOptions) async throws -> SignOptionsInfo {
         try await send("PUT", "/sign-options", json: ["defaults": o.json])
     }
+    func remember(_ o: SignOptions, app: Int) async throws {
+        try await sendIgnoring("PUT", "/apps/\(app)/sign-options", json: ["options": o.json])
+    }
     func addTweak(filename: String, data: Data) async throws -> Tweak {
         let q = filename.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "tweak"
         let (d, resp) = try await session.data(for: request("PUT", "/tweaks?filename=\(q)", body: data))

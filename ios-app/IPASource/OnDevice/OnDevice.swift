@@ -394,6 +394,7 @@ final class OnDevice: ObservableObject {
                 if let v = res["version"] as? String, !v.isEmpty { version = v }
                 try? FileManager.default.removeItem(at: raw)
                 ipa = out
+                try? await api.remember(r.options, app: app.id)
             case .unsigned:
                 guard let src = resolveDownload(build, api: api) else { throw Core.Failure(message: "Kein Download-Link für den Build.") }
                 ipa = try await download(src, to: tmp.appendingPathComponent("app.ipa"), auth: api)
