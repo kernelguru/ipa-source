@@ -19,7 +19,7 @@ jobs:
           workspaces: helpers/${{ matrix.crate }}
       - name: cargo build
         working-directory: helpers/${{ matrix.crate }}
-        run: cargo test --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
+        run: cargo build --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
         shell: bash -o pipefail {0}
       - name: smoke test
         working-directory: helpers/${{ matrix.crate }}
@@ -47,5 +47,5 @@ jobs:
           workspaces: helpers/ipas-core
       - name: cargo build
         working-directory: helpers/ipas-core
-        run: cargo build --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
+        run: cargo test --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
         shell: bash -o pipefail {0}
