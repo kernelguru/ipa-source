@@ -32,6 +32,7 @@ mod signing;
 
 use base64::Engine;
 use idevice::{
+    IdeviceService, RsdService,
     afc::{AfcClient, opcode::AfcFopenMode},
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
@@ -221,6 +222,7 @@ async fn dispatch(cmd: &str, a: &Args, s: Sink) -> Res<Value> {
             let a2 = Args(a.0.clone());
             tokio::task::spawn_blocking(move || signing::sign(&a2, s)).await.map_err(|e| e.to_string())?
         }
+        "ipainfo" => ipa_info(&a.req("ipa")?),
         "version" => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
         other => Err(format!("unbekannter Befehl {other}")),
     }
@@ -492,4 +494,27 @@ pub(crate) fn decode_b64(s: &str) -> Res<Vec<u8>> {
 }
 pub(crate) fn temp(suffix: &str) -> PathBuf {
     tmp_path(suffix)
+}
+
+/// Bundle-ID, Version und Name aus Payload/*.app/Info.plist.
+fn ipa_info(path: &str) -> Res<Value> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("IPA: {e}"))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|e| format!("IPA: {e}"))?;
+    let name = (0..z.len())
+        .filter_map(|i| z.by_index(i).ok().map(|e| e.name().to_string()))
+        .find(|n| {
+            let p: Vec<&str> = n.split('/').collect();
+            p.len() == 3 && p[0] == "Payload" && p[1].ends_with(".app") && p[2] == "Info.plist"
+        })
+        .ok_or("keine App in der IPA")?;
+    let mut buf = Vec::new();
+    z.by_name(&name).map_err(|e| e.to_string())?.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let d = plist::Value::from_reader(std::io::Cursor::new(buf))
+        .map_err(|e| format!("Info.plist: {e}"))?
+        .into_dictionary()
+        .ok_or("Info.plist ist kein Dictionary")?;
+    let g = |k: &str| d.get(k).and_then(|v| v.as_string()).unwrap_or("").to_string();
+    Ok(json!({"bundle_id": g("CFBundleIdentifier"), "version": g("CFBundleShortVersionString"),
+              "name": if g("CFBundleDisplayName").is_empty() { g("CFBundleName") } else { g("CFBundleDisplayName") }}))
 }
