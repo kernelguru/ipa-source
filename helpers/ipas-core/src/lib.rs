@@ -16,7 +16,8 @@
 //   apps        CONN                            user apps (bundle id, names, file sharing)
 //   push        CONN + {bundle, path, data_b64} write a file into an app's Documents (house_arrest)
 //   install     CONN + {job, ipa}               upload + install a signed IPA
-//   sign        {ipa, out, key_der_b64, cert_der_b64, profile_b64, bundle_id?}  sign with own certificate
+//   sign        {ipa, out, key_der_b64, cert_der_b64, profile_b64, bundle_id?, options?}  sign with own certificate
+//                                               (options: see helpers/ipas-tweak)
 //   CONN = {ip, port, rp (path to RPPairing file), host}
 
 use std::{
@@ -32,7 +33,7 @@ mod signing;
 
 use base64::Engine;
 use idevice::{
-    IdeviceService, RsdService,
+    RsdService,
     afc::{AfcClient, opcode::AfcFopenMode},
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
@@ -382,7 +383,7 @@ async fn cmd_apps(a: &Args, s: Sink) -> Res<Value> {
             v.as_dictionary().map(|d| {
                 json!({
                     "bundle_id": bid, "name": st(d, "CFBundleDisplayName"), "bundle_name": st(d, "CFBundleName"),
-                    "version": st(d, "CFBundleShortVersionString"),
+                    "version": st(d, "CFBundleShortVersionString"), "build": st(d, "CFBundleVersion"),
                     "file_sharing": d.get("UIFileSharingEnabled").and_then(|v| v.as_boolean()).unwrap_or(false),
                 })
             })
@@ -485,6 +486,9 @@ async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
 // helpers for signing.rs
 pub(crate) fn args_req(a: &Args, k: &str) -> Res<String> {
     a.req(k)
+}
+pub(crate) fn args_json(a: &Args, k: &str) -> Value {
+    a.0.get(k).cloned().unwrap_or(Value::Null)
 }
 pub(crate) fn args_get(a: &Args, k: &str) -> Option<String> {
     a.get(k)

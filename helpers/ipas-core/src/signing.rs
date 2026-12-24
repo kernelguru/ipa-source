@@ -13,7 +13,7 @@ use rsa::{RsaPrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs8::DecodePrivateKey};
 use serde_json::{Value, json};
 use x509_cert::{Certificate, der::Decode};
 
-use crate::{Args, Res, Sink, args_get, args_req, decode_b64, temp};
+use crate::{Args, Res, Sink, args_get, args_json, args_req, decode_b64, temp};
 
 fn err<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> String {
     move |e| format!("{what}: {e}")
@@ -154,6 +154,16 @@ pub(crate) fn sign(a: &Args, s: Sink) -> Res<Value> {
             .find(|p| p.extension().and_then(|x| x.to_str()) == Some("app"))
             .ok_or("keine .app in der IPA")?;
 
+        let options = args_json(a, "options");
+        let mut report = json!({});
+        if options.as_object().is_some_and(|o| !o.is_empty()) {
+            s.progress("Wende Optionen an");
+            report = ipas_tweak::apply(&app, &options)?;
+            for m in ["warnings", "log"].iter().filter_map(|k| report[*k].as_array()).flatten() {
+                s.progress(m.as_str().unwrap_or(""));
+            }
+        }
+
         // bundle ID: the profile's when it is explicit, optionally an own one for wildcard profiles
         let info_path = app.join("Info.plist");
         let mut info = read_plist(&info_path)?;
@@ -202,7 +212,8 @@ pub(crate) fn sign(a: &Args, s: Sink) -> Res<Value> {
 
         s.progress("Packe signierte IPA");
         let size = pack_ipa(&app, &out)?;
-        Ok(json!({"out": out.to_string_lossy(), "size": size, "bundle_id": new_main, "team": team}))
+        Ok(json!({"out": out.to_string_lossy(), "size": size, "bundle_id": new_main, "team": team,
+                  "version": report["version"], "warnings": report["warnings"]}))
     })();
     let _ = std::fs::remove_dir_all(&work);
     result

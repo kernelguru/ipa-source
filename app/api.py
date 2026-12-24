@@ -11,10 +11,10 @@ import uuid
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import appleid, auth, certs, config, db, downloader, feed, github, localinstall, pairing, providers, signing, store, sync, uploads
+from . import appleid, auth, certs, config, db, downloader, feed, github, installed, localinstall, pairing, providers, signing, store, sync, tweaks, uploads
 from . import ipa as ipa_mod
 from .db import jloads
 
@@ -255,7 +255,7 @@ def _app_json(a, request, with_builds=False):
         "icon_status": ("custom" if a["icon_custom"] else "external" if a["icon_url"] else
                         "blank" if a["has_icon"] and a["icon_blank"] else "ipa" if a["has_icon"] else "missing"),
         "icon_custom": bool(a["icon_custom"]),
-        "sign_options": jloads(a["sign_options"], {}),
+        "sign_options": tweaks.app_options(a),
         "auto_inject": bool(a["auto_inject"]),
         "build_count": len(builds),
         "latest": _build_json(builds[0], request) if builds else None,
@@ -810,6 +810,61 @@ async def build_sign(request):
 
 
 @endpoint("full")
+async def sign_options(request):
+    """GET -> known options, defaults, tweak library. PUT {defaults: {...}} -> change the defaults."""
+    if request.method == "PUT":
+        b = await body(request)
+        try:
+            tweaks.set_defaults(b.get("defaults") if isinstance(b.get("defaults"), dict) else {})
+        except (ValueError, TypeError) as e:
+            raise ApiError(400, "invalid", str(e))
+    return JSONResponse({"options": tweaks.schema(), "defaults": tweaks.defaults(), "tweaks": tweaks.library(),
+                         "suffix": tweaks.suffix(), "available": bool(tweaks.tool())})
+
+
+@endpoint("full")
+async def tweaks_list(request):
+    """GET -> library; PUT ?filename=&name= with the raw .dylib/.deb as body -> add."""
+    if request.method == "GET":
+        return JSONResponse({"tweaks": tweaks.library()})
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > tweaks.MAX_TWEAK_BYTES:
+            raise ApiError(413, "too_large", "Tweak ist zu groß")
+    try:
+        t = await run_in_threadpool(tweaks.add, request.query_params.get("filename", ""), bytes(data),
+                                    request.query_params.get("name", ""))
+    except ValueError as e:
+        raise ApiError(400, "invalid", str(e))
+    return JSONResponse(tweaks.public(t), status_code=201)
+
+
+@endpoint("full")
+async def tweak_detail(request):
+    tid = int(request.path_params["id"])
+    t = get_or_404("SELECT * FROM tweaks WHERE id = ?", tid)
+    if request.method == "DELETE":
+        await run_in_threadpool(tweaks.delete, tid)
+        return JSONResponse({"ok": True})
+    return FileResponse(tweaks.path(t), filename=t["filename"], media_type="application/octet-stream")
+
+
+@endpoint("full")
+async def build_inspect(request):
+    b = get_or_404("SELECT * FROM builds WHERE id = ?", int(request.path_params["id"]))
+    return JSONResponse(await run_in_threadpool(tweaks.inspect, store.build_file(b)))
+
+
+@endpoint("full")
+async def installed_match(request):
+    """POST {apps: [{bundle_id, name, version, build, build_id?}]} -> library app + update flag for each"""
+    b = await body(request)
+    items = [x for x in (b.get("apps") or []) if isinstance(x, dict)][:2000]
+    return JSONResponse({"apps": await run_in_threadpool(installed.match, items)})
+
+
+@endpoint("full")
 async def signed_list(request):
     app_id = request.query_params.get("app_id")
     sql = ("SELECT s.* FROM signed s JOIN builds b ON b.id = s.build_id "
@@ -914,10 +969,11 @@ async def appletv_install(request):
     b = await body(request)
     build_id, pid = int(b.get("build_id") or 0), int(b.get("pairing_id") or 0)
     if b.get("method") == "cert":
-        jid = await _pcall(appleid.start_cert_install, build_id, int(b.get("cert_id") or 0), pid)
+        jid = await _pcall(appleid.start_cert_install, build_id, int(b.get("cert_id") or 0), pid,
+                           b.get("options") if isinstance(b.get("options"), dict) else None)
     else:
         jid = await _pcall(appleid.start_install, int(b.get("account_id") or 0), pid,
-                           {"kind": "build", "build_id": build_id}, "wifi", bool(b.get("auto_refresh", True)))
+                           {"kind": "build", "build_id": build_id, "options": b.get("options")}, "wifi", bool(b.get("auto_refresh", True)))
     return JSONResponse({"job": jid}, status_code=202)
 
 
@@ -1249,6 +1305,11 @@ def routes():
         Route(p + "/certs", certs_list, methods=["GET", "POST"]),
         Route(p + "/certs/{id:int}", cert_detail, methods=["PATCH", "DELETE"]),
         Route(p + "/builds/{id:int}/sign", build_sign, methods=["POST"]),
+        Route(p + "/sign-options", sign_options, methods=["GET", "PUT"]),
+        Route(p + "/tweaks", tweaks_list, methods=["GET", "PUT"]),
+        Route(p + "/tweaks/{id:int}", tweak_detail, methods=["GET", "DELETE"]),
+        Route(p + "/installed/match", installed_match, methods=["POST"]),
+        Route(p + "/builds/{id:int}/inspect", build_inspect, methods=["GET"]),
         Route(p + "/signed", signed_list, methods=["GET"]),
         Route(p + "/signed/{id:int}", signed_detail, methods=["GET", "DELETE"]),
         Route(p + "/signed/{id:int}/install-usb", signed_install_usb, methods=["POST"]),

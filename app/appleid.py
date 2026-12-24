@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import config, db, pairing, store
+from . import config, db, pairing, store, tweaks
 from .db import jloads
 from .pairing import _TmpFile, _dec, _enc
 
@@ -389,9 +389,14 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
     a = _account(aid)
     stack = []
     tmp = config.TMP_DIR / f"sideload-{uuid.uuid4().hex}.ipa"
+    changed = tmp.with_name(tmp.stem + "-t.ipa")
     ota = {}
     try:
         ipa, name = _resolve_ipa(jid, source, str(tmp))
+        if source.get("options"):
+            _event(jid, {"event": "progress", "message": "Wende Signier-Optionen an"})
+            tweaks.apply_to_ipa(ipa, changed, source["options"], _jobs[jid]["log"].append)
+            ipa = str(changed)
         tv = is_appletv(udid)
         try:
             if tv:
@@ -426,6 +431,7 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
         for t in stack:
             t.__exit__()
         tmp.unlink(missing_ok=True)
+        changed.unlink(missing_ok=True)
 
     special = res.get("special") or ""
     target = PAIRING_TARGET.get(special)
@@ -456,6 +462,14 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
         (OTA_DIR / old["ota_path"]).unlink(missing_ok=True)
     db.execute("UPDATE apple_accounts SET team_id=?, team_name=?, last_login=?, last_error='' WHERE id=?",
                res.get("team_id", ""), res.get("team") or "", db.now(), aid)
+    # the same app from an older build (or with other options) is gone from the device: its entry must not
+    # stay, or the auto-refresh would bring the old version back
+    if res.get("bundle_id"):
+        for o in db.all_("SELECT id, ota_path FROM sideloads WHERE account_id=? AND udid=? AND bundle_id=? AND source!=?",
+                         aid, res.get("udid") or udid, res["bundle_id"], src):
+            if o["ota_path"]:
+                (OTA_DIR / o["ota_path"]).unlink(missing_ok=True)
+            db.execute("DELETE FROM sideloads WHERE id=?", o["id"])
     how = "zum Installieren per Safari signiert" if via == "safari" else "installiert"
     db.log_event("info", f"{name} mit Apple-ID {a['email']} für {res.get('device') or udid} {how}")
     return {"bundle_id": res.get("bundle_id"), "special": special, "app_name": name,
@@ -477,7 +491,11 @@ def start_install(aid, pairing_id, source: dict, via="wifi", auto_refresh=True, 
         raise LookupError("Keine Pairing-Datei für dieses iPhone – unter „Pairing-Dateien“ erzeugen")
     if source.get("kind") not in (*SOURCES, "build", "url"):
         raise ValueError("Unbekannte Quelle")
+    opts = source.get("options") if isinstance(source.get("options"), dict) else {}
     source = {k: v for k, v in source.items() if k in ("kind", "channel", "build_id", "url")}
+    opts = tweaks.normalize(opts, tweaks.APPLE_ID)
+    if opts:
+        source["options"] = opts
     return _spawn(_job("install", account_id=aid), _do_install, aid, udid, source, via, auto_refresh)
 
 
@@ -486,12 +504,12 @@ def is_appletv(udid) -> bool:
 
 
 # -------------------------------------- Apple TV with an own certificate
-def _do_cert_install(jid, build_id, cert_id, pairing_id):
+def _do_cert_install(jid, build_id, cert_id, pairing_id, options=None):
     from . import signing
     r = pairing._row(pairing_id)
     b = db.one("SELECT b.*, a.name AS app_name FROM builds b JOIN apps a ON a.id = b.app_id WHERE b.id=?", build_id)
     _event(jid, {"event": "progress", "message": "Signiere mit Zertifikat (zsign)"})
-    srow = signing.request_sign(build_id, cert_id, options={}, remember=False)
+    srow = signing.request_sign(build_id, cert_id, options=options or {}, remember=False)
     while True:
         srow = db.one("SELECT * FROM signed WHERE id=?", srow["id"])
         if srow["status"] == "fertig":
@@ -513,7 +531,7 @@ def _do_cert_install(jid, build_id, cert_id, pairing_id):
     return {"app_name": b["app_name"]}
 
 
-def start_cert_install(build_id, cert_id, pairing_id) -> str:
+def start_cert_install(build_id, cert_id, pairing_id, options=None) -> str:
     from . import certs
     b = db.one("SELECT * FROM builds WHERE id=?", int(build_id))
     c = db.one("SELECT * FROM certs WHERE id=?", int(cert_id))
@@ -522,7 +540,7 @@ def start_cert_install(build_id, cert_id, pairing_id) -> str:
     r = pairing._row(int(pairing_id))
     if "tvos" not in certs.platforms(c) and is_appletv(r["udid"]):
         raise ValueError("Das Provisioning-Profil dieses Zertifikats gilt nicht für tvOS – ein tvOS-Profil hinzufügen")
-    return _spawn(_job("cert-install"), _do_cert_install, int(build_id), int(cert_id), int(pairing_id))
+    return _spawn(_job("cert-install"), _do_cert_install, int(build_id), int(cert_id), int(pairing_id), options)
 
 
 def ota_entry(token):

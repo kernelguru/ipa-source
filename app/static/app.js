@@ -366,6 +366,59 @@ async function renderGithubRepos() {
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const typeLabel = { development: "Development", adhoc: "Ad Hoc", enterprise: "Enterprise", appstore: "App Store", distribution: "Distribution" };
 
+// Options as delivered by /sign-options: checkboxes, selects and texts, grouped
+function signOptionFields(so, values, perApp) {
+  const groups = {};
+  so.options.filter((o) => perApp || !o.per_app).forEach((o) => (groups[o.group] ||= []).push(o));
+  const field = (o) => {
+    const v = values[o.key];
+    if (o.kind === "bool") return `<label class="check" style="margin-top:8px"><input type="checkbox" data-opt="${o.key}" ${v ? "checked" : ""}> ${esc(o.label)}</label>
+      ${o.description ? `<div class="muted small" style="margin-left:26px">${esc(o.description)}</div>` : ""}`;
+    if (o.kind === "choice") return `<div style="margin-top:8px"><label>${esc(o.label)}</label><select data-opt="${o.key}"><option value="">Unverändert</option>${
+      o.choices.map((c) => `<option value="${esc(c.value)}" ${v === c.value ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select></div>`;
+    return `<div style="margin-top:8px"><label>${esc(o.label)}</label><input data-opt="${o.key}" value="${esc(v || "")}" placeholder="${esc(o.description)}" autocomplete="off"></div>`;
+  };
+  const lib = !perApp ? "" : (so.tweaks.length ? so.tweaks.map((t) => `<label class="check" style="margin-top:8px">
+      <input type="checkbox" data-tweak="${t.id}" ${(values.tweaks || []).includes(t.id) ? "checked" : ""}> ${esc(t.name)} <span class="muted small">${esc(t.filename)}</span></label>`).join("")
+    : '<div class="muted small">Eigene .dylib- und .deb-Dateien lädst du unter „Signieren“ hoch.</div>');
+  return Object.entries(groups).map(([g, os]) => `<div style="margin-top:14px"><b class="small">${esc(g)}</b>${g === "Tweaks" ? lib : ""}${os.map(field).join("")}</div>`).join("");
+}
+
+function readSignOptions(root) {
+  const out = {};
+  root.querySelectorAll("[data-opt]").forEach((el) => {
+    const v = el.type === "checkbox" ? el.checked : el.value.trim();
+    if (v) out[el.dataset.opt] = v;
+  });
+  const t = [...root.querySelectorAll("[data-tweak]:checked")].map((el) => +el.dataset.tweak);
+  if (t.length) out.tweaks = t;
+  return out;
+}
+
+async function tweakPanel(el) {
+  const so = await api("GET", "/sign-options");
+  el.innerHTML = `<div class="row spread"><h2>Tweaks und Standard-Optionen</h2><button class="sm" id="addtweak">.dylib / .deb hochladen</button></div>
+    ${so.tweaks.map((t) => `<div class="row spread" style="margin-top:8px"><div><b>${esc(t.name)}</b> <span class="muted small">${esc(t.filename)} · ${fmtSize(t.size)}</span></div>
+      <button class="sm danger" data-del="${t.id}">Löschen</button></div>`).join("") || '<p class="muted small">Noch keine Tweaks. Hochgeladene Tweaks wählst du beim Signieren pro App aus.</p>'}
+    <details style="margin-top:12px"><summary>Standard-Optionen für alle Apps</summary><p class="muted small">Gelten, solange du für eine App nichts anderes wählst.</p>
+      ${signOptionFields(so, so.defaults, false)}<button class="primary sm" id="savedef" style="margin-top:14px">Speichern</button></details>`;
+  $("#addtweak", el).onclick = () => {
+    const i = Object.assign(document.createElement("input"), { type: "file", accept: ".dylib,.deb" });
+    i.onchange = guard(async () => {
+      const f = i.files[0];
+      const r = await fetch(`/api/v1/tweaks?filename=${encodeURIComponent(f.name)}`, { method: "PUT", body: f, headers: { "Content-Type": "application/octet-stream", "X-Requested-With": "ipa-source" } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || `HTTP ${r.status}`);
+      toast("Tweak gespeichert"); tweakPanel(el);
+    });
+    i.click();
+  };
+  el.querySelectorAll("[data-del]").forEach((b) => b.onclick = guard(async () => {
+    if (!confirm("Tweak löschen?")) return;
+    await api("DELETE", `/tweaks/${b.dataset.del}`); tweakPanel(el);
+  }));
+  $("#savedef", el).onclick = guard(async () => { await api("PUT", "/sign-options", { defaults: readSignOptions(el) }); toast("Gespeichert"); });
+}
+
 async function signFlow(build, app) {
   const { certs: list, capabilities: caps } = await api("GET", "/certs");
   if (!caps.zsign) return toast("zsign ist auf dem Server nicht installiert – siehe README", true);
@@ -373,13 +426,12 @@ async function signFlow(build, app) {
     if (confirm("Noch kein Signier-Zertifikat hinterlegt. Jetzt hinzufügen?")) location.hash = "#/signing";
     return;
   }
+  const so = await api("GET", "/sign-options");
   const form = modal(`<h2>${esc(app.name)} ${esc(build.version)} (${esc(build.build_version)})</h2>
     <p class="muted small">Der Server signiert die IPA mit deinem Zertifikat. Danach installierst du sie direkt per Link auf dem iPhone oder per USB-Kabel am Server.</p>
     ${list.length > 1 ? `<div><label>Zertifikat</label><select name="cert">${list.map((c) => `<option value="${c.id}" ${c.is_default ? "selected" : ""}>${esc(c.name)} – ${typeLabel[c.profile_type] || c.profile_type}${c.expired ? " (abgelaufen)" : ""}</option>`).join("")}</select></div>` : `<div class="muted small">Zertifikat: <b>${esc(list[0].name)}</b></div>`}
-    ${(caps.fixes || []).map((f) => `<label class="check" style="margin-top:12px" title="${esc(f.description)}">
-      <input type="checkbox" name="fix_${f.key}" ${f.available ? "" : "disabled"} ${f.available && (app.sign_options || {})[f.key] ? "checked" : ""}>
-      ${esc(f.label)}${f.available ? "" : ' <span class="muted small">(im Image noch nicht enthalten)</span>'}</label>
-      <div class="muted small" style="margin-left:26px">${esc(f.description)}</div>`).join("")}
+    <details style="margin-top:12px" ${Object.keys(app.sign_options || {}).length ? "open" : ""}><summary>Optionen und Tweaks</summary>
+      ${so.available ? signOptionFields(so, app.sign_options || {}, true) : '<div class="muted small">ipas-tweak fehlt in diesem Image.</div>'}</details>
     <details style="margin-top:10px"><summary class="small">Erweitert</summary>
       <div style="margin-top:8px"><label>Bundle-ID (leer = unverändert ${esc(app.bundle_id)})</label>
       <input name="bundle_id" placeholder="z. B. ${esc(app.bundle_id)}.zweit" autocomplete="off" autocapitalize="off">
@@ -407,7 +459,7 @@ async function signFlow(build, app) {
     $("#dosign", form).disabled = true;
     const cert = form.querySelector("[name=cert]")?.value;
     const bid = form.querySelector("[name=bundle_id]")?.value.trim();
-    const options = Object.fromEntries((caps.fixes || []).map((f) => [f.key, !!form.querySelector(`[name=fix_${f.key}]`)?.checked]));
+    const options = so.available ? readSignOptions(form) : {};
     const s = await api("POST", `/builds/${build.id}/sign`, { ...(cert ? { cert_id: +cert } : {}), ...(bid ? { bundle_id: bid } : {}), options });
     app.sign_options = options;
     poll(s.id);
@@ -497,6 +549,8 @@ async function renderSigning() {
         : '<div class="muted">Noch kein Zertifikat. Du brauchst die .p12-Datei, ihr Passwort und das passende Provisioning-Profil (.mobileprovision).</div>'}
       <div class="muted small" style="margin-top:10px">Das Passwort wird verschlüsselt gespeichert; die Dateien liegen nur auf deinem Server (<code>/data/certs</code>).</div></div>
 
+    <div class="panel" id="tweakpanel"></div>
+
     <div class="panel"><div class="row spread"><h2>Geräte per USB</h2><button class="sm" id="refreshdev">Aktualisieren</button></div>
       <div id="devlist"><div class="muted small">Suche Geräte …</div></div></div>
 
@@ -509,6 +563,7 @@ async function renderSigning() {
         : '<div class="muted small">Noch nichts signiert. Auf der App-Seite bei einem Build auf „Installieren“ tippen.</div>'}
       <div class="muted small" style="margin-top:10px">Pro App und Zertifikat wird nur die neueste signierte Kopie aufbewahrt.</div></div>`;
 
+  tweakPanel($("#tweakpanel")).catch((e) => toast(e.message, true));
   $("#addcert").onclick = () => modal(`<h2>Signier-Zertifikat hinzufügen</h2><div class="form">
       <div class="full"><label>Name (optional)</label><input name="name" placeholder="z. B. Developer Marc"></div>
       <div class="full"><label>Zertifikat (.p12)</label><input type="file" name="p12" accept=".p12,.pfx,application/x-pkcs12" required></div>

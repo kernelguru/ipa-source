@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from make_ipa import make  # noqa: E402
 
 ZSIGN = os.environ.get("ZSIGN_BIN") or shutil.which("zsign")
+TWEAK = os.environ.get("IPAS_TWEAK_BIN") or str(ROOT / "helpers/ipas-tweak/target/release/ipas-tweak")
 PORT = 18766
 BASE = f"http://127.0.0.1:{PORT}"
 TOKEN = None
@@ -92,7 +93,10 @@ def main():
     if not ZSIGN or not shutil.which("openssl"):
         print("SKIP: zsign or openssl not available")
         return
-    macho = Path(os.environ.get("TEST_MACHO", "/tmp/zsign/test/dylib/bin/demo1.dylib"))
+    macho = Path(os.environ.get("TEST_MACHO", ROOT / "fixes/bin/FilePickerFix.dylib"))
+    if not os.access(TWEAK, os.X_OK):
+        print("SKIP: ipas-tweak not built (cargo build --release in helpers/ipas-tweak)")
+        return
     if not macho.exists():
         print("SKIP: no arm64 Mach-O for the test app (set TEST_MACHO)")
         return
@@ -107,10 +111,11 @@ def main():
     fake = ROOT / "tests" / "fake_idevice"
     fixes = tmp / "fixes"
     fixes.mkdir()
-    shutil.copy(macho, fixes / "FilePickerFix.dylib")     # stand-in Mach-O dylib for the injection test
+    for f in ("FilePickerFix.dylib", "ElleKit.dylib"):
+        shutil.copy(ROOT / "fixes/bin" / f, fixes / f)
     env = {**os.environ, "DATA_DIR": str(tmp / "data"), "BASE_URL": "https://apps.example.test", "NO_PROXY": "127.0.0.1",
            "ZSIGN_BIN": ZSIGN, "IDEVICE_BIN_DIR": str(fake), "FAKE_USBMUXD_HANG": str(tmp / "usbmuxd-hang"), "FIXES_DIR": str(fixes), "IDEVICEINSTALLER_BIN": str(fake / "ideviceinstaller"),
-           "ADMIN_USER": "admin", "ADMIN_PASSWORD": "password123", "GITHUB_TOKEN": ""}
+           "IPAS_TWEAK_BIN": TWEAK, "ADMIN_USER": "admin", "ADMIN_PASSWORD": "password123", "GITHUB_TOKEN": ""}
     srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)], cwd=ROOT, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -199,10 +204,10 @@ def main():
         st, ipa3 = call("GET", "/install/" + s3["install_page"].rsplit("/", 1)[1] + "/app.ipa")
         (tmp / "s3.ipa").write_bytes(ipa3)
         with zipfile.ZipFile(tmp / "s3.ipa") as z:
-            has_lib = "Payload/T.app/FilePickerFix.dylib" in z.namelist()
+            has_lib = "Payload/T.app/Frameworks/FilePickerFix.dylib" in z.namelist()
             binary = z.read("Payload/T.app/T")
-            lib_mode = z.getinfo("Payload/T.app/FilePickerFix.dylib").external_attr >> 16 if has_lib else 0
-        check(has_lib and b"@executable_path/FilePickerFix.dylib" in binary and lib_mode & 0o111,
+            lib_mode = z.getinfo("Payload/T.app/Frameworks/FilePickerFix.dylib").external_attr >> 16 if has_lib else 0
+        check(has_lib and b"@rpath/FilePickerFix.dylib" in binary and lib_mode & 0o111,
               "dylib copied into the app and linked via LC_LOAD_DYLIB")
         st, appinfo = call("GET", f"/api/v1/apps/{d0['app']['id']}")
         check(appinfo["sign_options"] == {"filepicker": True}, "fix remembered for this app")
@@ -210,6 +215,47 @@ def main():
         check(again3["id"] == s3["id"], "re-sign without options reuses remembered fix (cached copy)")
         st, _ = call("POST", f"/api/v1/builds/{build_id}/sign", {"options": "yes"})
         check(st == 400, "invalid options rejected")
+
+        # tweak library, defaults, plist switches, suffix
+        lib = bytearray((fixes / "FilePickerFix.dylib").read_bytes())
+        st, t = call("PUT", "/api/v1/tweaks?filename=Mein.dylib", raw=bytes(lib))
+        st2, _ = call("PUT", "/api/v1/tweaks?filename=x.dylib", raw=b"nope")
+        check(st == 201 and t["name"] == "Mein" and st2 == 400, "tweak stored, invalid file rejected")
+        st, so = call("PUT", "/api/v1/sign-options", {"defaults": {"game_mode": True, "app_name": "nie"}})
+        check(so["defaults"] == {"game_mode": True} and so["available"] and so["tweaks"][0]["id"] == t["id"], "defaults saved")
+        st, bad = call("POST", f"/api/v1/builds/{build_id}/sign", {"options": {"min_os": "abc"}})
+        check(st == 400, "invalid option value rejected")
+        st, s4 = call("POST", f"/api/v1/builds/{build_id}/sign", {"remember": False, "options": {
+            "tweaks": [t["id"]], "app_name": "Neu", "min_os": "15.0", "promotion": True, "random_suffix": True}})
+        for _ in range(60):
+            st, s4 = call("GET", f"/api/v1/signed/{s4['id']}?log=1")
+            if s4["status"] in ("fertig", "fehler"):
+                break
+            time.sleep(0.25)
+        check(s4["status"] == "fertig", f"signed with tweak + switches ({s4.get('error')})")
+        st, ipa4 = call("GET", "/install/" + s4["install_page"].rsplit("/", 1)[1] + "/app.ipa")
+        (tmp / "s4.ipa").write_bytes(ipa4)
+        with zipfile.ZipFile(tmp / "s4.ipa") as z:
+            inf = plistlib.loads(z.read("Payload/T.app/Info.plist"))
+            check("Payload/T.app/Frameworks/Mein.dylib" in z.namelist() and b"@rpath/Mein.dylib" in z.read("Payload/T.app/T"),
+                  "own tweak injected")
+        check(inf["CFBundleDisplayName"] == "Neu" and inf["MinimumOSVersion"] == "15.0"
+              and inf["CADisableMinimumFrameDurationOnPhone"] is True
+              and inf["CFBundleIdentifier"] == f"de.test.signing.{so['suffix']}", "Info.plist switches applied")
+
+        st, ins = call("GET", f"/api/v1/builds/{build_id}/inspect")
+        check(st == 200 and "dylibs" in ins and "files" in ins, f"build contents listed ({ins})")
+
+        # installed apps vs. library
+        st, m = call("POST", "/api/v1/installed/match", {"apps": [
+            {"bundle_id": "de.test.signing", "version": "2.0", "build": "9"},
+            {"bundle_id": f"de.test.signing.{so['suffix']}", "version": "2.1", "build": "21"},
+            {"bundle_id": "de.test.signing", "version": "2.1", "build": "20"},
+            {"bundle_id": "de.fremd", "version": "1"}]})
+        check([(x["app_id"] is not None, x["update"]) for x in m["apps"]] ==
+              [(True, True), (True, False), (True, True), (False, False)], f"installed apps matched ({m})")
+        call("DELETE", f"/api/v1/tweaks/{t['id']}")
+        check(call("GET", "/api/v1/tweaks")[1]["tweaks"] == [], "tweak deleted")
 
         make(tmp / "broken.ipa", "de.test.broken", "1.0", "1", "Broken")   # fake 4-byte "binary"
         st, d = call("PUT", "/api/v1/uploads?filename=broken.ipa", raw=(tmp / "broken.ipa").read_bytes())

@@ -17,7 +17,7 @@ import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import certs, config, db, ipapack, store
+from . import certs, config, db, ipapack, store, tweaks
 from .db import jloads
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -55,14 +55,11 @@ def available_fixes():
 
 
 def normalize_options(opts) -> dict:
-    """Only known, available fixes; stable shape for caching/comparison."""
-    opts = opts or {}
-    out = {}
+    """Known options in a stable shape for caching/comparison."""
+    out = tweaks.normalize(opts)
     for key, f in FIXES.items():
-        if opts.get(key):
-            if not (config.FIXES_DIR / f["file"]).exists():
-                raise ValueError(f"{f['label']} ist in diesem Image nicht enthalten")
-            out[key] = True
+        if out.get(key) and not (config.FIXES_DIR / f["file"]).exists():
+            raise ValueError(f"{f['label']} ist in diesem Image nicht enthalten")
     return out
 
 
@@ -75,6 +72,7 @@ def capabilities():
         "usbmuxd": os.path.exists("/var/run/usbmuxd") or bool(os.environ.get("USBMUXD_SOCKET_ADDRESS")),
         "usbmuxd_remote": os.environ.get("USBMUXD_SOCKET_ADDRESS", ""),
         "fixes": available_fixes(),
+        "sign_options": bool(tweaks.tool()),
     }
 
 
@@ -111,12 +109,16 @@ def request_sign(build_id: int, cert_id: int, force=False, bundle_id: str = "", 
         raise ValueError("zsign ist auf dem Server nicht installiert")
     a = db.one("SELECT id, bundle_id, sign_options FROM apps WHERE id = ?", b["app_id"])
     want = desired_bundle_id(a["bundle_id"], c, (bundle_id or "").strip())
-    if options is None:                       # not specified -> what was used last time for this app
-        options = jloads(a["sign_options"], {})
+    if options is None:                       # not specified -> what was used last time, else the defaults
+        options, remember = tweaks.app_options(a), False
     opts = normalize_options(options)
+    if opts.get("random_suffix") and not (bundle_id or "").strip():
+        want = f"{want}.{tweaks.suffix()}"
+        if not certs.app_id_matches(c["app_id"], want):
+            raise ValueError("„Zusatz an der Bundle-ID“ geht nur mit einem Wildcard-Profil")
     opts_json = json.dumps(opts, sort_keys=True)
     if remember:
-        db.execute("UPDATE apps SET sign_options = ? WHERE id = ?", opts_json, a["id"])
+        tweaks.remember(a["id"], opts)
     existing = db.one("SELECT * FROM signed WHERE build_id = ? AND cert_id = ? AND bundle_id = ? AND options = ? "
                       "ORDER BY id DESC LIMIT 1", build_id, cert_id, want, opts_json)
     if existing and not force:
@@ -191,19 +193,13 @@ def _sign(sid: int):
         apps = sorted((work / "Payload").glob("*.app"))
         if not apps:
             raise ValueError("Kein Payload/*.app in der IPA")
+        tweaks.apply(apps[0], jloads(s["options"], {}), lines.append)
         want = s["bundle_id"] or a["bundle_id"]
         new_bid = want if want != a["bundle_id"] else None
         cmd = [zsign_path(), "-k", str(cdir / "cert.p12"), "-p", certs.decrypt(c["password_enc"]),
                "-m", str(cdir / "profile.mobileprovision")]
         if new_bid:
             cmd += ["-b", new_bid]
-        for key in jloads(s["options"], {}):
-            if key in FIXES:
-                lib = config.FIXES_DIR / FIXES[key]["file"]
-                if not lib.exists():
-                    raise ValueError(f"{FIXES[key]['label']}: {lib.name} fehlt im Image")
-                cmd += ["-l", str(lib)]
-                lines.append(f">>> Injiziere {FIXES[key]['label']} ({lib.name})")
         cmd.append(str(apps[0]))             # sign the folder in place, no zsign archiving
         r = subprocess.run(cmd, capture_output=True, timeout=4 * 3600, cwd=str(work))
         rc = r.returncode
@@ -226,7 +222,7 @@ def _sign(sid: int):
         raise ValueError(f"{e.strerror or e}{hint} (frei: {free_now / 2**30:.1f} GB)") from None
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    log = "\n".join(lines[:2]) + "\n" + ANSI.sub("", raw) + "\n".join(lines[2:])
+    log = "\n".join(lines[:-1]) + "\n" + ANSI.sub("", raw) + lines[-1]
     if not out.exists() or out.stat().st_size == 0:
         out.unlink(missing_ok=True)
         raise ValueError("Signierte IPA ist leer – Speicherplatz in /data prüfen")

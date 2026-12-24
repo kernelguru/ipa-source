@@ -19,13 +19,23 @@ jobs:
           workspaces: helpers/${{ matrix.crate }}
       - name: cargo build
         working-directory: helpers/${{ matrix.crate }}
-        run: cargo build --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
+        run: cargo test --release 2>&1 | grep -v "^\s*Compiling\|^\s*Downloaded\|^\s*Downloading" | tail -n 250
         shell: bash -o pipefail {0}
       - name: smoke test
         working-directory: helpers/${{ matrix.crate }}
         run: |
           ./target/release/${{ matrix.crate }} version
           ls -la target/release/${{ matrix.crate }}
+
+  tweak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: helpers/ipas-tweak
+      - run: cargo test --release
+        working-directory: helpers/ipas-tweak
 
   core:
     # on-device core of the iOS app – compile check on Linux (the iOS build itself runs in ios-app.yml)

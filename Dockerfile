@@ -8,7 +8,7 @@ RUN apt-get update \
  && /src/zsign/bin/zsign -v
 
 # ------------------------------------------------------- Rust helpers --
-# ipas-pair (pairing files) and ipas-sideload (Apple-ID sideloading).
+# ipas-pair (pairing files), ipas-sideload (Apple-ID sideloading), ipas-tweak (signing options).
 # Cross-compiled on the build
 # platform so the arm64 image does not need a slow emulated cargo build.
 FROM --platform=$BUILDPLATFORM rust:1-slim-bookworm AS ipaspair
@@ -26,7 +26,7 @@ RUN set -eux; \
       *)     T=x86_64-unknown-linux-gnu ;; \
     esac; \
     rustup target add "$T"; \
-    for c in ipas-pair ipas-sideload; do \
+    for c in ipas-pair ipas-sideload ipas-tweak; do \
       (cd "$c" && cargo build --release --target "$T" && cp "target/$T/release/$c" "/$c"); \
     done
 
@@ -38,7 +38,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends libimobiledevice-utils ideviceinstaller usbmuxd \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=zsign /src/zsign/bin/zsign /usr/local/bin/zsign
-COPY --from=ipaspair /ipas-pair /ipas-sideload /usr/local/bin/
+COPY --from=ipaspair /ipas-pair /ipas-sideload /ipas-tweak /usr/local/bin/
 
 WORKDIR /srv
 COPY requirements.txt .
