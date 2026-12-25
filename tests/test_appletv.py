@@ -119,6 +119,7 @@ def main():
     env = {**os.environ, "DATA_DIR": str(tmp / "data"), "NO_PROXY": "127.0.0.1", "IDEVICE_BIN_DIR": str(fake),
            "IPAS_PAIR_BIN": str(fake / "ipas-pair"), "IPAS_SIDELOAD_BIN": str(fake / "ipas-sideload"),
            "ZSIGN_BIN": str(fake / "zsign"), "FAKE_SIDELOAD_LOG": str(slog), "FAKE_PAIR_LOG": str(plog),
+           "FAKE_TV_APPS": str(tmp / "tv.json"),
            "ANISETTE_URL": "http://127.0.0.1:1", "ADMIN_USER": "admin", "ADMIN_PASSWORD": "password123", "GITHUB_TOKEN": ""}
     srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)], cwd=ROOT, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
@@ -260,6 +261,63 @@ def main():
         inst = [c for c in pin if c["cmd"] == "install"]
         check(j["status"] == "fertig" and inst and inst[-1].get("rp") and inst[-1]["ip"] == "192.168.1.60",
               f"signiert und über Tunnel installiert ({j.get('error')})")
+
+        print("Apple TV: installierte Apps, Updates, Deinstallieren")
+        P = f"/api/v1/pairing/{tv_pid}/installed"
+
+        def job_wait(jid):
+            for _ in range(300):
+                _, j = call("GET", f"/api/v1/appleid/jobs/{jid}")
+                if j["status"] != "läuft":
+                    return j
+                time.sleep(0.1)
+
+        def tv_has(*apps):
+            (tmp / "tv.json").write_text(json.dumps([{"bundle_id": b, "name": n, "bundle_name": n, "version": v, "build": v} for b, n, v in apps]))
+
+        s, d = call("GET", P)
+        check(s == 200 and d["checked_at"] is None and d["apps"] == [], "noch nie gelesen → leer")
+        _, st = call("GET", "/api/v1/appleid")
+        side = [x for x in st["sideloads"] if x["udid"] == TV_UDID][0]
+        abid = side["bundle_id"]
+        tv_has(("de.k.vogel", "Vogel", "1.0"), (abid, "Vogel", "1.0"), ("com.plexapp.plex", "Plex", "8.1"))
+        s, d = call("POST", P, {})
+        m = {a["bundle_id"]: a for a in d["apps"]}
+        check(s == 200 and d["checked_at"] and len(m) == 3, f"Liste über WLAN gelesen ({s} {str(d)[:200]})")
+        check(m["de.k.vogel"]["app_id"] == tv_app["id"] and m["de.k.vogel"]["origin"]["method"] == "cert", "Zertifikat-App erkannt (tvOS-Eintrag, nicht iOS)")
+        check(m[abid]["app_id"] == tv_app["id"] and m[abid]["origin"]["method"] == "appleid", f"Apple-ID-App erkannt ({abid})")
+        check(m["com.plexapp.plex"]["app_id"] is None and not any(a["update"] for a in d["apps"]), "fremde App ohne Zuordnung, keine Updates")
+        call("PUT", "/api/v1/uploads?filename=Vogel2.ipa", raw=ipa("de.k.vogel", "ios", "9.0", name="Vogel"))
+        check(not any(a["update"] for a in call("GET", P)[1]["apps"]), "neue iOS-Version ist kein Apple-TV-Update")
+        time.sleep(1.1)
+        s, up2 = call("PUT", "/api/v1/uploads?filename=Vogel-tvOS2.ipa", raw=ipa("de.k.vogel", "tvos", "1.1", name="Vogel"))
+        m = {a["bundle_id"]: a for a in call("GET", P)[1]["apps"]}
+        check(m["de.k.vogel"]["update"] and m[abid]["update"] and m[abid]["latest"]["version"] == "1.1", "Update erkannt, ohne das Apple TV zu fragen")
+        s, d = call("POST", P + "/update", {"bundle_id": "com.plexapp.plex"})
+        check(s == 404, f"fremde App lässt sich nicht aktualisieren ({s})")
+        s, d = call("POST", P + "/update", {"bundle_id": "de.k.vogel"})
+        j = job_wait(d["job"])
+        m = {a["bundle_id"]: a for a in call("GET", P)[1]["apps"]}
+        check(j["status"] == "fertig" and m["de.k.vogel"]["version"] == "1.1" and not m["de.k.vogel"]["update"] and m[abid]["update"],
+              f"Update mit gleichem Zertifikat ({j.get('error')})")
+        s, d = call("POST", P + "/update", {"bundle_id": abid})
+        j = job_wait(d["job"])
+        m = {a["bundle_id"]: a for a in call("GET", P)[1]["apps"]}
+        _, st = call("GET", "/api/v1/appleid")
+        rows = [x for x in st["sideloads"] if x["bundle_id"] == abid and x["udid"] == TV_UDID]
+        check(j["status"] == "fertig" and not m[abid]["update"] and len(rows) == 1 and rows[0]["auto_refresh"],
+              f"Update mit gleicher Apple-ID ({j.get('error')})")
+        s, d = call("POST", P + "/uninstall", {"bundle_id": abid})
+        _, st = call("GET", "/api/v1/appleid")
+        check(s == 200 and abid not in [a["bundle_id"] for a in d["apps"]] and not [x for x in st["sideloads"] if x["bundle_id"] == abid and x["udid"] == TV_UDID],
+              f"deinstalliert, wird nicht mehr automatisch erneuert ({s})")
+        s, d = call("POST", P + "/uninstall", {"bundle_id": "gibt.es.nicht"})
+        check(s == 502 and len(call("GET", P)[1]["apps"]) == 2, "Fehler vom Gerät: Liste bleibt")
+        s, d = call("POST", P + "/uninstall", {"bundle_id": "--udid x"})
+        check(s == 400, "ungültige Bundle-ID abgelehnt")
+        s, d = call("POST", "/api/v1/pairing/import", {"kind": "rp", "data_b64": "eA==", "udid": "00008110-001A2B3C4D5E801E", "name": "iPhone", "model": "iPhone17,1"})
+        s, d = call("GET", f"/api/v1/pairing/{d.get('id')}/installed")
+        check(s == 400, f"nur für Apple TV ({s})")
         print("ALL OK")
     finally:
         srv.terminate()

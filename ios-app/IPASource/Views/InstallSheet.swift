@@ -5,6 +5,8 @@ import UIKit
 struct InstallSheet: View {
     let app: AppItem
     let build: Build
+    /// Vorgewähltes Apple TV
+    var tvPairing: Int?
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -213,7 +215,7 @@ struct InstallSheet: View {
         od.lastError = nil
         if isTV {
             target = .tv
-            devicePairing = model.appleTVs.first?.pairing_id
+            devicePairing = tvPairing ?? model.appleTVs.first?.pairing_id
         } else {
             let last = UserDefaults.standard.string(forKey: "installTarget").flatMap(Target.init(rawValue:)) ?? .direct
             target = last == .direct && store.pairing == nil ? .safari : last == .server && model.accounts.isEmpty ? .safari : last

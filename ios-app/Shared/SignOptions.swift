@@ -116,6 +116,14 @@ struct InstalledApp: Codable, Identifiable, Hashable {
     let app_id: Int?
     let latest: Latest?
     let update: Bool
+    /// Nur Apple TV: womit ipa-source die App dort installiert hat.
+    var origin: Origin?
+
+    struct Origin: Codable, Hashable {
+        let method: String
+        let label: String?
+        let expires_at: String?
+    }
 
     var versionText: String { build.isEmpty || build == version ? version : "\(version) (\(build))" }
     var latestText: String {
@@ -127,3 +135,14 @@ struct InstalledApp: Codable, Identifiable, Hashable {
 }
 
 struct InstalledResponse: Decodable { let apps: [InstalledApp] }
+
+/// Apps auf einem Apple TV, zuletzt vom Server gelesen.
+struct TVApps: Decodable {
+    let checked_at: String?
+    let apps: [InstalledApp]
+
+    var checked: Date? { APIDate.parse(checked_at) }
+    var updates: [InstalledApp] { apps.filter(\.update) }
+    var current: [InstalledApp] { apps.filter { $0.app_id != nil && !$0.update } }
+    var others: [InstalledApp] { apps.filter { $0.app_id == nil } }
+}

@@ -23,6 +23,15 @@ elif cmd == "rppair":
     out(ok=True, via="lockdown", identifier="X")
 elif cmd in ("apps", "push") and "rp" in f and not (f.get("port") and os.path.exists(f["rp"])):
     out(ok=False, error="rp args incomplete"); sys.exit(1)
+elif cmd == "apps" and f.get("ip") == "192.168.1.60":
+    out(ok=True, apps=json.load(open(os.environ["FAKE_TV_APPS"])))
+elif cmd == "uninstall":
+    p = os.environ["FAKE_TV_APPS"]
+    apps = json.load(open(p))
+    if not any(a["bundle_id"] == f["bundle"] for a in apps):
+        out(ok=False, error="Deinstallieren: APIInternalError"); sys.exit(1)
+    json.dump([a for a in apps if a["bundle_id"] != f["bundle"]], open(p, "w"))
+    out(ok=True, uninstalled=True)
 elif cmd == "apps":
     out(ok=True, apps=[{"bundle_id": "com.stik.sj", "name": "StikDebug", "bundle_name": "StikDebug", "version": "2.0", "file_sharing": True},
                        {"bundle_id": "com.example.other", "name": "Other", "bundle_name": "Other", "version": "1", "file_sharing": False}])

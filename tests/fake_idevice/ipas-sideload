@@ -75,7 +75,7 @@ elif cmd == "install":
     for p in (20, 60, 100):
         out(event="progress", phase="install", progress=p, message=f"Installiere ({p} %)")
         time.sleep(0.1)
-    out(ok=True, udid="00008110-001A2B3C4D5E801E", device="Marcs iPhone", bundle_id="com.example.sideload.TEAM123",
+    out(ok=True, udid=f["device-udid"] if f.get("platform") == "tvos" else "00008110-001A2B3C4D5E801E", device="Marcs iPhone", bundle_id="com.example.sideload.TEAM123",
         team_id="TEAM123", team="Test User", special=os.environ.get("FAKE_SPECIAL") or None)
 else:
     out(ok=False, error="unknown"); sys.exit(1)

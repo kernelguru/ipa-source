@@ -1059,6 +1059,28 @@ async def pairing_apps(request):
 
 
 @endpoint("full")
+async def pairing_installed(request):
+    """Apple TV. GET -> last list; POST -> read it from the device again (Wi-Fi)"""
+    fn = installed.device_refresh if request.method == "POST" else installed.device_list
+    return JSONResponse(await _pcall(fn, request.path_params["id"]))
+
+
+@endpoint("full")
+async def pairing_update_app(request):
+    """POST {bundle_id} -> job (see /appleid/jobs/{id}): newest build, signed like last time"""
+    b = await body(request)
+    jid = await _pcall(installed.device_update, request.path_params["id"], str(b.get("bundle_id") or ""))
+    return JSONResponse({"job": jid}, status_code=202)
+
+
+@endpoint("full")
+async def pairing_uninstall(request):
+    """POST {bundle_id} -> removes the app and its data from the Apple TV, returns the new list"""
+    b = await body(request)
+    return JSONResponse(await _pcall(installed.device_uninstall, request.path_params["id"], str(b.get("bundle_id") or "")))
+
+
+@endpoint("full")
 async def pairing_push(request):
     b = await body(request)
     res = await _pcall(pairing.push, request.path_params["id"], str(b.get("bundle_id") or ""),
@@ -1353,6 +1375,9 @@ def routes():
         Route(p + "/pairing/{id:int}", pairing_detail, methods=["GET", "DELETE"]),
         Route(p + "/pairing/{id:int}/file", pairing_file, methods=["GET"]),
         Route(p + "/pairing/{id:int}/apps", pairing_apps, methods=["GET"]),
+        Route(p + "/pairing/{id:int}/installed", pairing_installed, methods=["GET", "POST"]),
+        Route(p + "/pairing/{id:int}/installed/update", pairing_update_app, methods=["POST"]),
+        Route(p + "/pairing/{id:int}/installed/uninstall", pairing_uninstall, methods=["POST"]),
         Route(p + "/pairing/{id:int}/push", pairing_push, methods=["POST"]),
         Route(p + "/pairing/{id:int}/verify", pairing_verify, methods=["POST"]),
         Route(p + "/pairing/{id:int}/renew", pairing_renew, methods=["POST"]),

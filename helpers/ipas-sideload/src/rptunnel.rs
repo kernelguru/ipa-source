@@ -24,7 +24,7 @@ pub struct RpTunnel {
 async fn tcp(addr: SocketAddr, what: &str) -> Result<TcpStream, String> {
     tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(addr))
         .await
-        .map_err(|_| format!("{what}: Zeitüberschreitung ({addr}) – iPhone entsperrt und im WLAN?"))?
+        .map_err(|_| format!("{what}: Zeitüberschreitung ({addr}) – Gerät eingeschaltet, entsperrt und im WLAN?"))?
         .map_err(|e| format!("{what}: {e} ({addr})"))
 }
 

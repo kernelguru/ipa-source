@@ -22,13 +22,14 @@ def png(rgb, n=180):
             + chunk(b"IDAT", zlib.compress(b"".join(row(y) for y in range(n)))) + chunk(b"IEND", b""))
 
 
-def ipa(bid, name, ver, build, rgb):
+def ipa(bid, name, ver, build, rgb, tv=False):
     f = tempfile.NamedTemporaryFile(suffix=".ipa", delete=False)
     lib = (Path(__file__).resolve().parents[2] / "fixes/bin/FilePickerFix.dylib").read_bytes()
     with zipfile.ZipFile(f, "w") as z:
         z.writestr("Payload/X.app/Info.plist", plistlib.dumps({
             "CFBundleIdentifier": bid, "CFBundleName": name, "CFBundleDisplayName": name, "CFBundleExecutable": "X",
             "CFBundleShortVersionString": ver, "CFBundleVersion": build, "MinimumOSVersion": "17.0",
+            **({"UIDeviceFamily": [3], "CFBundleSupportedPlatforms": ["AppleTVOS"], "DTPlatformName": "appletvos"} if tv else {}),
             "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["Icon60x60"]}}}))
         z.writestr("Payload/X.app/X", lib)
         z.writestr("Payload/X.app/Icon60x60@3x.png", png(rgb))
@@ -64,3 +65,9 @@ for name, bid, h in (("LiveContainer + SideStore", "com.kdt.livecontainer.AB12CD
 db.execute("INSERT INTO certs(name, cert_cn, team_id, team_name, app_id, cert_expires, profile_expires, profile_type, is_default, password_enc, created_at) "
            "VALUES('Developer Marc','Apple Development','TEAM123456','EDV Klemenz','TEAM123456.*',?,?,'development',1,'',?)", iso(days=200), iso(days=200), db.now())
 tweaks.add("FilePickerFix.dylib", (config.FIXES_DIR / "FilePickerFix.dylib").read_bytes(), "Mein Tweak")
+store.import_ipa(ipa("de.klemenz.netzvogel", "Netzvogel", "0.1.6", "31", (240, 190, 40), tv=True), origin="upload", filename="Netzvogel-tvOS.ipa", date=iso(hours=-3))
+store.import_ipa(ipa("de.klemenz.senderliste", "Senderliste", "1.2", "9", (90, 90, 220), tv=True), origin="upload", filename="Senderliste-tvOS.ipa", date=iso(hours=-50))
+db.execute("INSERT INTO device_apps(udid, apps, checked_at) VALUES(?,?,?)", "00008110-0011223344556677", json.dumps([
+    {"bundle_id": "de.klemenz.netzvogel", "name": "Netzvogel", "version": "0.1.5", "build": "28"},
+    {"bundle_id": "de.klemenz.senderliste", "name": "Senderliste", "version": "1.2", "build": "9"},
+    {"bundle_id": "com.example.video", "name": "Videothek", "version": "8.41", "build": "8.41"}]), iso(minutes=-12))

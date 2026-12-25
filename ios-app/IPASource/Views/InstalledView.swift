@@ -6,23 +6,37 @@ struct InstalledView: View {
     @ObservedObject private var store = InstalledStore.shared
     @ObservedObject private var device = DeviceStore.shared
     @ObservedObject private var od = OnDevice.shared
-    @State private var page = Page.iphone
+    @ObservedObject private var tv = TVStore.shared
+    @State private var page = Page.start
     @State private var showOthers = false
     @State private var failed: [String] = []
     @State private var updating = false
 
-    enum Page { case iphone, appleID }
+    enum Page: String {
+        case iphone, tv, appleID
+        static var start: Page {
+            #if DEBUG
+            if let p = Demo.value("demoPage").flatMap(Page.init(rawValue:)) { return p }
+            #endif
+            return .iphone
+        }
+    }
 
     var body: some View {
         NavigationStack {
             GlassScreen {
                 Picker("Ansicht", selection: $page) {
-                    Text("Dieses iPhone").tag(Page.iphone)
+                    Text("iPhone").tag(Page.iphone)
+                    if !model.appleTVs.isEmpty { Text("Apple TV").tag(Page.tv) }
                     Text("Apple-ID").tag(Page.appleID)
                 }
                 .pickerStyle(.segmented)
                 .padding(.top, 4)
-                if page == .iphone { iphone } else { SideloadsSection() }
+                switch page {
+                case .iphone: iphone
+                case .tv: TVSection()
+                case .appleID: SideloadsSection()
+                }
             }
             .navigationTitle("Installiert")
             .navigationDestination(for: AppItem.self) { AppDetailView(appID: $0.id, initial: $0) }
@@ -34,12 +48,21 @@ struct InstalledView: View {
                         }
                         .disabled(store.loading || device.pairing == nil || od.busy != nil)
                     }
+                } else if page == .tv, let id = tv.current(model)?.pairing_id {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { Task { await tv.read(id, api: model.api) } } label: {
+                            if tv.loading { ProgressView() } else { Label("Prüfen", systemImage: "arrow.clockwise") }
+                        }
+                        .disabled(tv.loading || tv.removing != nil)
+                    }
                 }
             }
             .refreshable {
                 if page == .appleID { await model.loadApple() }
+                else if page == .tv { if let id = tv.current(model)?.pairing_id { await tv.read(id, api: model.api) } }
                 else if let api = model.api, device.pairing != nil { await store.refresh(api: api) }
             }
+            .onChange(of: model.appleTVs.isEmpty) { if page == .tv, model.appleTVs.isEmpty, model.apple != nil { page = .iphone } }
             .alert("Nicht aktualisiert", isPresented: Binding(get: { !failed.isEmpty }, set: { if !$0 { failed = [] } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(failed.joined(separator: "\n")) }

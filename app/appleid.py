@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from . import config, db, pairing, store, tweaks
+from . import config, db, installed, pairing, store, tweaks
 from .db import jloads
 from .pairing import _TmpFile, _dec, _enc
 
@@ -470,6 +470,10 @@ def _do_install(jid, aid, udid, source, via, auto_refresh):
             if o["ota_path"]:
                 (OTA_DIR / o["ota_path"]).unlink(missing_ok=True)
             db.execute("DELETE FROM sideloads WHERE id=?", o["id"])
+    if tv and source.get("kind") == "build":
+        b = db.one("SELECT b.*, a.name AS app_name FROM builds b JOIN apps a ON a.id=b.app_id WHERE b.id=?", source["build_id"])
+        if b:
+            installed.note_installed(res.get("udid") or udid, res.get("bundle_id"), b)
     how = "zum Installieren per Safari signiert" if via == "safari" else "installiert"
     db.log_event("info", f"{name} mit Apple-ID {a['email']} für {res.get('device') or udid} {how}")
     return {"bundle_id": res.get("bundle_id"), "special": special, "app_name": name,
@@ -527,6 +531,11 @@ def _do_cert_install(jid, build_id, cert_id, pairing_id, options=None):
     finally:
         for t in stack:
             t.__exit__()
+    if is_appletv(r["udid"]):
+        db.execute("INSERT OR REPLACE INTO device_installs(udid, bundle_id, build_id, cert_id, options, version, installed_at) "
+                   "VALUES(?,?,?,?,?,?,?)", r["udid"], srow["bundle_id"], build_id, cert_id,
+                   json.dumps(options or {}, sort_keys=True), b["version"], db.now())
+        installed.note_installed(r["udid"], srow["bundle_id"], b)
     db.log_event("info", f"{b['app_name']} {b['version']} mit eigenem Zertifikat auf {r['name'] or r['udid']} installiert")
     return {"app_name": b["app_name"]}
 

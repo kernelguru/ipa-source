@@ -9,6 +9,7 @@
 //   lockdown  --udid U --out FILE [--no-wifi]      USB: lockdown pairing file (+ Wi-Fi debugging)
 //   rppair    --udid U --host NAME --out FILE      USB: RPPairing file (iOS 17.4+)
 //   apps      CONN                                 list user apps (bundle id, names)
+//   uninstall CONN --bundle ID                    remove an app and its data
 //   push      CONN --bundle ID --path REL --file FILE
 //             CONN = --udid U | --ip IP --pairing FILE | --ip IP --port N --rp FILE --host NAME (RPPairing tunnel)
 //   verify    --ip IP --pairing FILE               Wi-Fi: check a lockdown pairing file
@@ -259,18 +260,32 @@ async fn rp_tunnel(a: &Args) -> Res<rptunnel::RpTunnel> {
     rptunnel::open(rptunnel::sock(a.req("ip")?, port)?, a.req("rp")?, a.req("host")?).await
 }
 
-async fn cmd_apps(a: &Args) -> Res<Value> {
-    let mut ip = if a.get("rp").is_some() {
+/// installation_proxy, directly or through the tunnel. The tunnel must outlive the client:
+/// dropping it closes the control channel and with it the connection.
+async fn inst_proxy(a: &Args) -> Res<(InstallationProxyClient, Option<rptunnel::RpTunnel>)> {
+    if a.get("rp").is_some() {
         let mut t = rp_tunnel(a).await?;
-        InstallationProxyClient::connect_rsd(&mut t.handle, &mut t.handshake)
+        let ip = InstallationProxyClient::connect_rsd(&mut t.handle, &mut t.handshake)
             .await
-            .map_err(|e| format!("installation_proxy (Tunnel): {e}"))?
-    } else {
-        let provider = provider_from(a).await?;
-        InstallationProxyClient::connect(&*provider)
-            .await
-            .map_err(|e| format!("installation_proxy: {e}"))?
-    };
+            .map_err(|e| format!("installation_proxy (Tunnel): {e}"))?;
+        return Ok((ip, Some(t)));
+    }
+    let provider = provider_from(a).await?;
+    let ip = InstallationProxyClient::connect(&*provider)
+        .await
+        .map_err(|e| format!("installation_proxy: {e}"))?;
+    Ok((ip, None))
+}
+
+async fn cmd_uninstall(a: &Args) -> Res<Value> {
+    let bundle = a.req("bundle")?.to_string();
+    let (mut ip, _tunnel) = inst_proxy(a).await?;
+    ip.uninstall(bundle, None).await.map_err(|e| format!("Deinstallieren: {e}"))?;
+    Ok(json!({"uninstalled": true}))
+}
+
+async fn cmd_apps(a: &Args) -> Res<Value> {
+    let (mut ip, _tunnel) = inst_proxy(a).await?;
     let apps = ip.get_apps(Some("User"), None).await.map_err(|e| format!("Lookup: {e}"))?;
     let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(|v| v.as_string()).unwrap_or("").to_string();
     let mut list = Vec::new();
@@ -281,6 +296,7 @@ async fn cmd_apps(a: &Args) -> Res<Value> {
                 "name": s(d, "CFBundleDisplayName"),
                 "bundle_name": s(d, "CFBundleName"),
                 "version": s(d, "CFBundleShortVersionString"),
+                "build": s(d, "CFBundleVersion"),
                 "file_sharing": d.get("UIFileSharingEnabled").and_then(|v| v.as_boolean()).unwrap_or(false),
             }));
         }
@@ -643,6 +659,7 @@ async fn main() {
         "lockdown" => cmd_lockdown(&args).await,
         "rppair" => cmd_rppair(&args).await,
         "apps" => cmd_apps(&args).await,
+        "uninstall" => cmd_uninstall(&args).await,
         "push" => cmd_push(&args).await,
         "verify" => cmd_verify(&args).await,
         "rpverify" => cmd_rpverify(&args).await,

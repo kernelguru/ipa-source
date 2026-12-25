@@ -92,8 +92,10 @@ final class APIClient: @unchecked Sendable {
     }
 
     func send<T: Decodable>(_ method: String, _ path: String, json: Any? = nil, auth: Bool = true,
-                            as type: T.Type = T.self) async throws -> T {
-        let (data, resp) = try await session.data(for: request(method, path, json: json, auth: auth))
+                            timeout: TimeInterval? = nil, as type: T.Type = T.self) async throws -> T {
+        var r = request(method, path, json: json, auth: auth)
+        if let timeout { r.timeoutInterval = timeout }
+        let (data, resp) = try await session.data(for: r)
         try Self.check(data, resp)
         do {
             return try JSONDecoder().decode(T.self, from: data)
@@ -226,6 +228,17 @@ final class APIClient: @unchecked Sendable {
     func deletePairing(_ id: Int) async throws { try await sendIgnoring("DELETE", "/pairing/\(id)") }
     func discover(timeout: Int = 5) async throws -> [DiscoveredService] {
         try await send("GET", "/pairing/discover?timeout=\(timeout)", as: DiscoverResponse.self).services
+    }
+    func tvApps(_ id: Int) async throws -> TVApps { try await send("GET", "/pairing/\(id)/installed") }
+    /// Liest die Liste neu vom Apple TV (dauert, der Server sucht es erst im WLAN).
+    func readTVApps(_ id: Int) async throws -> TVApps {
+        try await send("POST", "/pairing/\(id)/installed", json: [String: Any](), timeout: 150)
+    }
+    func updateTVApp(_ id: Int, bundleID: String) async throws -> String {
+        try await send("POST", "/pairing/\(id)/installed/update", json: ["bundle_id": bundleID], as: JobRef.self).job
+    }
+    func uninstallTVApp(_ id: Int, bundleID: String) async throws -> TVApps {
+        try await send("POST", "/pairing/\(id)/installed/uninstall", json: ["bundle_id": bundleID], timeout: 180)
     }
     func startAppleTVPairing(ip: String, port: Int) async throws -> String {
         try await send("POST", "/pairing/atv", json: ["ip": ip, "port": port], as: JobRef.self).job

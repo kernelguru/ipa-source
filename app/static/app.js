@@ -644,7 +644,7 @@ async function renderPairing() {
             ${p.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(p.last_error)}</div>` : ""}</td>
           <td class="row" style="justify-content:flex-end;flex-wrap:wrap">
             <a class="btn sm" href="/api/v1/pairing/${p.id}/file" download="${esc(p.filename)}">Laden</a>
-            <button class="sm primary" data-push>In App schreiben</button>
+            ${p.device_class === "appletv" ? '<button class="sm primary" data-tvapps>Installierte Apps</button>' : '<button class="sm primary" data-push>In App schreiben</button>'}
             <button class="sm" data-verify>WLAN prüfen</button>
             ${p.targets.length ? '<button class="sm" data-renew title="Per WLAN prüfen und erneut in alle Apps schreiben">WLAN erneuern</button>' : ""}
             <button class="sm danger" data-pdel>Löschen</button></td></tr>`).join("")}</tbody></table>`
@@ -678,7 +678,8 @@ async function renderPairing() {
         toast(bad.length ? `Fehler bei ${bad.map((t) => t.name || t.bundle_id).join(", ")}: ${bad[0].error}` : `Erneuert (${r.targets.length} App${r.targets.length === 1 ? "" : "s"})`, !!bad.length);
       } finally { renderPairing(); }
     }));
-    $("[data-push]", tr).onclick = guard(() => pairingPushDialog(p));
+    $("[data-push]", tr)?.addEventListener("click", guard(() => pairingPushDialog(p)));
+    $("[data-tvapps]", tr)?.addEventListener("click", guard(() => tvAppsDialog(p)));
   });
   $("#atvdisc").onclick = guard(async () => {
     $("#atvres").innerHTML = '<div class="muted small">Suche …</div>';
@@ -728,6 +729,54 @@ async function loadPairingDevices(refresh) {
       if (j.status === "fertig") renderPairing();
     })));
   });
+}
+
+async function tvAppsDialog(p) {
+  const form = modal(`<h2>Apps auf ${esc(p.name || "Apple TV")}</h2>
+    <div class="row spread"><span class="muted small" id="tvinfo"></span><button type="button" class="sm" id="tvload">Neu laden</button></div>
+    <div id="tvlist" style="margin-top:10px"></div>
+    <div class="row" style="margin-top:16px"><button value="cancel">Schließen</button></div>`);
+  const base = `/pairing/${p.id}/installed`;
+  const lib = Object.fromEntries((await api("GET", "/apps")).apps.map((a) => [a.id, a]));
+  const ver = (x) => esc(x.version) + (x.build && x.build !== x.version ? ` (${esc(x.build)})` : "");
+  const show = (d) => {
+    $("#tvinfo", form).textContent = d.checked_at ? `Gelesen ${fmtDate(d.checked_at)}` : "Noch nicht gelesen";
+    $("#tvlist", form).innerHTML = d.apps.length ? `<table><tbody>${d.apps.map((a, i) => `<tr>
+        <td><div class="row" style="flex-wrap:nowrap">${a.app_id ? `<img class="icon tv" src="${esc(lib[a.app_id]?.icon || "/default-icon.png")}" alt="">` : ""}<div>
+          <b>${esc(a.name)}</b> ${a.update ? '<span class="badge release">Update</span>' : a.app_id ? '<span class="badge">aktuell</span>' : ""}
+          <div class="small">${ver(a)}${a.update ? ` → ${ver({ version: a.latest.version, build: a.latest.build_version })}` : ""}</div>
+          <div class="muted small mono">${esc(a.bundle_id)}</div>
+          ${a.origin ? `<div class="muted small">${a.origin.method === "cert" ? "Zertifikat" : "Apple-ID"} ${esc(a.origin.label)}</div>` : ""}</div></div></td>
+        <td><div class="row" style="justify-content:flex-end">${a.update ? `<button type="button" class="sm primary" data-up="${i}">Aktualisieren</button>` : ""}<button type="button" class="sm danger" data-rm="${i}">Deinstallieren</button></div></td></tr>`).join("")}</tbody></table>`
+      : `<div class="muted small">${d.checked_at ? "Keine selbst installierten Apps." : ""}</div>`;
+    $$("[data-up]", form).forEach((b) => (b.onclick = guard(async () => {
+      const a = d.apps[+b.dataset.up];
+      if (!a.origin) {            // not installed by us (or before 0.14): ask once how to sign
+        const app = await api("GET", `/apps/${a.app_id}`);
+        return appleTvDialog(app.builds.find((x) => x.id === a.latest.id), app, p.id);
+      }
+      const { job } = await api("POST", base + "/update", { bundle_id: a.bundle_id });
+      await appleJob(job, `${a.name} aktualisieren`);
+    })));
+    $$("[data-rm]", form).forEach((b) => (b.onclick = guard(async () => {
+      const a = d.apps[+b.dataset.rm];
+      if (!confirm(`„${a.name}“ vom Apple TV deinstallieren? Die Daten der App werden dabei gelöscht.`)) return;
+      b.disabled = true; b.textContent = "Entferne …";
+      try { show(await api("POST", base + "/uninstall", { bundle_id: a.bundle_id })); toast(`${a.name} deinstalliert`); }
+      catch (e) { b.disabled = false; b.textContent = "Deinstallieren"; throw e; }
+    })));
+  };
+  const load = async () => {
+    const b = $("#tvload", form);
+    b.disabled = true; b.textContent = "Lese …";
+    try { show(await api("POST", base, {})); }
+    catch (e) { $("#tvinfo", form).innerHTML = `<span class="badge err">Fehler</span> ${esc(e.message)}`; }
+    finally { b.disabled = false; b.textContent = "Neu laden"; }
+  };
+  $("#tvload", form).onclick = load;
+  const d = await api("GET", base);
+  show(d);
+  if (!d.checked_at) load();
 }
 
 async function pairingPushDialog(p) {
@@ -886,7 +935,7 @@ async function appleCerts(aid) {
   });
 }
 
-async function appleTvDialog(b, a) {
+async function appleTvDialog(b, a, pairingId) {
   const [st, cs] = await Promise.all([api("GET", "/appleid"), api("GET", "/certs")]);
   const tvs = st.devices.filter((d) => d.device_class === "appletv");
   if (!tvs.length) { toast("Zuerst unter „Pairing-Dateien“ ein Apple TV koppeln", true); return; }
@@ -902,6 +951,7 @@ async function appleTvDialog(b, a) {
       <div class="muted small">${!st.accounts.length && !tvCerts.length ? '<span class="badge err">Fehlt</span> Weder Apple-ID noch Zertifikat mit tvOS-Profil vorhanden.' :
         "Apple-ID: kostenloses Konto, höchstens 3 Apps gleichzeitig (zusammen mit dem iPhone). Zertifikat: braucht ein tvOS-Provisioning-Profil."}</div></div>
     <div class="row" style="margin-top:16px"><button type="button" class="primary" id="tvgo" ${!st.accounts.length && !tvCerts.length ? "disabled" : ""}>Installieren</button><button value="cancel">Abbrechen</button></div>`);
+  if (pairingId) form.pairing.value = pairingId;
   const sync = () => { const m = form.method.value; $$("[data-m]", form).forEach((el) => (el.hidden = el.dataset.m !== m)); };
   $$('input[name="method"]', form).forEach((r) => (r.onchange = sync)); sync();
   $("#tvgo", form).onclick = guard(async () => {

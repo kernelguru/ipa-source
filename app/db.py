@@ -250,6 +250,24 @@ SCHEMA = [
         created_at TEXT NOT NULL
     );
     """,
+    # v13: apps on an Apple TV: last list read from the device, and what was installed with an own certificate
+    """
+    CREATE TABLE IF NOT EXISTS device_apps (
+        udid TEXT PRIMARY KEY,
+        apps TEXT NOT NULL DEFAULT '[]',
+        checked_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS device_installs (
+        udid TEXT NOT NULL,
+        bundle_id TEXT NOT NULL,
+        build_id INTEGER NOT NULL,
+        cert_id INTEGER NOT NULL,
+        options TEXT NOT NULL DEFAULT '{}',
+        version TEXT NOT NULL DEFAULT '',
+        installed_at TEXT NOT NULL,
+        PRIMARY KEY (udid, bundle_id)
+    );
+    """,
 ]
 
 

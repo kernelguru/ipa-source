@@ -289,6 +289,11 @@ Werkzeug: `helpers/ipas-sideload` (Rust, auf Basis der MIT-lizenzierten Biblioth
     (`helpers/vendor/`), installiert über den WLAN-Tunnel;
   - *mit eigenem Zertifikat* – braucht ein **tvOS-Provisioning-Profil** (bei den Zertifikaten als „tvOS“
     markiert), signiert mit zsign, installiert über den WLAN-Tunnel.
+- **Installierte Apps:** **Pairing-Dateien → Installierte Apps** beim Apple TV (oder Tab *Installiert* in der
+  iPhone-App) liest die selbst installierten Apps über den WLAN-Tunnel und vergleicht sie mit der Bibliothek.
+  Die letzte Liste bleibt gespeichert, Updates werden also auch bei ausgeschaltetem Apple TV angezeigt.
+  *Aktualisieren* nimmt dasselbe Konto bzw. Zertifikat wie beim letzten Mal (nur bei Apps, die ipa-source installiert
+  hat, sonst einmal auswählen). *Deinstallieren* löscht auch die Daten der App und beendet die automatische Erneuerung.
 
 ## Upload aus CI
 

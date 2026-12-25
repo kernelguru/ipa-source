@@ -556,6 +556,16 @@ def apps(pid, via="usb", ip="", show_all=False):
     return out
 
 
+def uninstall(pid, bundle_id: str):
+    r = _row(pid)
+    stack = []
+    try:
+        run(["uninstall", *_via_args(r, "wifi", "", stack), "--bundle", bundle_id], timeout=90)
+    finally:
+        for t in stack:
+            t.__exit__()
+
+
 def push(pid, bundle_id: str, path: str, via="usb", ip="", name="", data: bytes = None):
     r = _row(pid)
     path = (path or "").strip().lstrip("/")
@@ -679,6 +689,7 @@ def identify_rp(pid, ip: str = "", port: int = 0) -> dict:
             db.execute("DELETE FROM pairings WHERE id=?", dup["id"])
         db.execute("UPDATE pairings SET udid=? WHERE id=?", udid, pid)
         db.execute("UPDATE OR IGNORE sideloads SET udid=? WHERE udid=?", udid, old_udid)
+        db.execute("UPDATE OR IGNORE device_installs SET udid=? WHERE udid=?", udid, old_udid)
     upd = {"name": info.get("DeviceName", ""), "ios": info.get("ProductVersion", ""),
            "model": info.get("ProductType", "")}
     _update(pid, **{k: v for k, v in upd.items() if v})
