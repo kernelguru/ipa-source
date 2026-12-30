@@ -640,6 +640,9 @@ async function renderPairing() {
           <td><b>${esc(p.name || p.udid)}</b> <span class="badge ${p.kind === "rp" ? "upload" : "release"}">${pairKind[p.kind]}</span>${p.device_class === "appletv" ? ' <span class="badge">Apple TV</span>' : ""}
             <div class="muted small">${p.ios ? (p.device_class === "appletv" ? "tvOS " : "iOS ") + esc(p.ios) + " · " : ""}${p.ip ? "WLAN " + esc(p.ip) + " · " : ""}geprüft ${fmtDate(p.verified_at)}${p.kind === "lockdown" ? (p.wifi_debugging ? " · WLAN-Debugging an" : "") : ""}</div>
             <div class="muted small mono" style="user-select:all">UDID ${esc(p.udid)}</div>
+            ${p.watches.map((w) => `<div class="small" style="margin-top:6px"><b>${esc(w.name || "Apple Watch")}</b> <span class="muted">${esc([w.model, w.os && "watchOS " + w.os].filter(Boolean).join(" · "))}</span>
+              <div class="row"><span class="muted mono" style="user-select:all;overflow-wrap:anywhere">UDID ${esc(w.udid)}</span><button class="sm" data-copy="${esc(w.udid)}">Kopieren</button></div></div>`).join("")}
+            ${p.watches_error ? `<div class="muted small">Apple Watch nicht abrufbar: ${esc(p.watches_error)}</div>` : p.watches_checked_at && !p.watches.length ? '<div class="muted small">Keine Apple Watch gekoppelt</div>' : ""}
             ${p.targets.length ? `<div class="muted small">In: ${p.targets.map((t) => esc(t.name || t.bundle_id)).join(", ")}</div>` : ""}
             ${p.last_error ? `<div class="small"><span class="badge err">Fehler</span> ${esc(p.last_error)}</div>` : ""}</td>
           <td class="row" style="justify-content:flex-end;flex-wrap:wrap">

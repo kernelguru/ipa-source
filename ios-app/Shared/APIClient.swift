@@ -222,7 +222,7 @@ final class APIClient: @unchecked Sendable {
 
     func pairings() async throws -> PairingStatus { try await send("GET", "/pairing") }
     func verify(_ id: Int) async throws -> VerifyResult {
-        try await send("POST", "/pairing/\(id)/verify", json: [String: Any]())
+        try await send("POST", "/pairing/\(id)/verify", json: [String: Any](), timeout: 150)
     }
     func pairingFile(_ id: Int) async throws -> Data { try await raw("/pairing/\(id)/file") }
     func deletePairing(_ id: Int) async throws { try await sendIgnoring("DELETE", "/pairing/\(id)") }

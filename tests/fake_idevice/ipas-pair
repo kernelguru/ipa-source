@@ -25,6 +25,13 @@ elif cmd in ("apps", "push") and "rp" in f and not (f.get("port") and os.path.ex
     out(ok=False, error="rp args incomplete"); sys.exit(1)
 elif cmd == "apps" and f.get("ip") == "192.168.1.60":
     out(ok=True, apps=json.load(open(os.environ["FAKE_TV_APPS"])))
+elif cmd == "watches":
+    m = os.environ.get("FAKE_WATCH")
+    m = open(m).read() if m and os.path.exists(m) else ""
+    if m == "err":
+        out(ok=False, error="companion_proxy: gesperrt"); sys.exit(1)
+    out(ok=True, watches=[] if m == "none" else [{"udid": "00008310-000A11B22C33D44E", "name": "Marcs Watch", "model": "Watch7,5"},
+                                                   {"udid": "00008301-000A11B22C33D44F"}])
 elif cmd == "uninstall":
     p = os.environ["FAKE_TV_APPS"]
     apps = json.load(open(p))

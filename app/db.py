@@ -268,6 +268,15 @@ SCHEMA = [
         PRIMARY KEY (udid, bundle_id)
     );
     """,
+    # v14: Apple Watches paired with an iPhone (udid = iPhone)
+    """
+    CREATE TABLE IF NOT EXISTS device_watches (
+        udid TEXT PRIMARY KEY,
+        watches TEXT NOT NULL DEFAULT '[]',
+        checked_at TEXT,
+        last_error TEXT NOT NULL DEFAULT ''
+    );
+    """,
 ]
 
 

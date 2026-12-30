@@ -19,6 +19,7 @@
 //   discover  [--timeout S]                        mDNS: _apple-mobdev2, _remotepairing, manual-pairing (Apple TV)
 //   atvpair   --ip IP --port N --host NAME --out FILE --pin-file FILE [--timeout S]
 //             Apple TV: client-initiated RPPairing, PIN shown on the TV
+//   watches   CONN                                 Apple Watches paired with the iPhone (UDID, name, model, OS)
 //   devinfo   CONN                                 device name, UDID, OS version, model
 //   install   CONN --ipa FILE                      upload + install a (signed) IPA
 
@@ -34,7 +35,9 @@ mod rptunnel;
 
 use idevice::{
     IdeviceService, RemoteXpcClient, RsdService,
+    IdeviceError,
     afc::{AfcClient, opcode::AfcFopenMode},
+    companion_proxy::CompanionProxy,
     core_device_proxy::CoreDeviceProxy,
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
@@ -275,6 +278,50 @@ async fn inst_proxy(a: &Args) -> Res<(InstallationProxyClient, Option<rptunnel::
         .await
         .map_err(|e| format!("installation_proxy: {e}"))?;
     Ok((ip, None))
+}
+
+/// The iPhone keeps a registry of its paired watches. Only the UDID is certain; the other values
+/// are asked for one by one and left out if the iPhone doesn't give them.
+async fn cmd_watches(a: &Args) -> Res<Value> {
+    let mut _tunnel = None;
+    let mut cp = if a.get("rp").is_some() {
+        let t = _tunnel.insert(rp_tunnel(a).await?);
+        CompanionProxy::connect_rsd(&mut t.handle, &mut t.handshake).await
+    } else {
+        let provider = provider_from(a).await?;
+        CompanionProxy::connect(&*provider).await
+    }
+    .map_err(|e| format!("companion_proxy: {e}"))?;
+    let limit = Duration::from_secs(6);
+    let udids = match tokio::time::timeout(limit, cp.get_device_registry()).await {
+        Ok(Ok(l)) => l,
+        // the iPhone answered, but without a list: no watch paired
+        Ok(Err(IdeviceError::UnexpectedResponse(_))) => vec![],
+        Ok(Err(e)) => return Err(format!("Uhren abfragen: {e}")),
+        Err(_) => return Err("Uhren abfragen: Zeitüberschreitung".into()),
+    };
+    let mut out = Vec::new();
+    let mut usable = true;
+    for udid in udids {
+        let mut w = json!({"udid": udid});
+        for (key, field) in [("DeviceName", "name"), ("ProductType", "model"), ("ProductVersion", "os")] {
+            if !usable {
+                break;
+            }
+            match tokio::time::timeout(limit, cp.get_value(udid.clone(), key)).await {
+                Ok(Ok(v)) => {
+                    if let Some(s) = v.as_string() {
+                        w[field] = json!(s);
+                    }
+                }
+                Ok(Err(IdeviceError::NotFound)) => {}
+                // connection gone or a late answer pending: keep the UDIDs, stop asking
+                _ => usable = false,
+            }
+        }
+        out.push(w);
+    }
+    Ok(json!({"watches": out}))
 }
 
 async fn cmd_uninstall(a: &Args) -> Res<Value> {
@@ -659,6 +706,7 @@ async fn main() {
         "lockdown" => cmd_lockdown(&args).await,
         "rppair" => cmd_rppair(&args).await,
         "apps" => cmd_apps(&args).await,
+        "watches" => cmd_watches(&args).await,
         "uninstall" => cmd_uninstall(&args).await,
         "push" => cmd_push(&args).await,
         "verify" => cmd_verify(&args).await,

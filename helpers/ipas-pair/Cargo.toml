@@ -8,6 +8,7 @@ description = "Pairing-file helper for ipa-source (lockdown + RPPairing, USB and
 [dependencies]
 idevice = { version = "0.1.68", default-features = false, features = [
   "afc",
+  "companion_proxy",
   "core_device_proxy",
   "house_arrest",
   "installation_proxy",

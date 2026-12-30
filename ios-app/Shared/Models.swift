@@ -338,6 +338,22 @@ struct Pairing: Decodable, Identifiable, Hashable {
     let last_error: String?
     let filename: String?
     let device_class: String?
+    /// Mit dem iPhone gekoppelte Uhren (Server ab 0.15)
+    let watches: [Watch]?
+    let watches_error: String?
+
+    struct Watch: Decodable, Hashable {
+        let udid: String
+        let name: String?
+        let model: String?
+        let os: String?
+
+        var title: String { name?.isEmpty == false ? name! : "Apple Watch" }
+        var details: String {
+            [model, os.flatMap { $0.isEmpty ? nil : "watchOS \($0)" }]
+                .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+        }
+    }
 
     var isTV: Bool { device_class == "appletv" }
     var title: String { (name?.isEmpty == false ? name : nil) ?? udid }

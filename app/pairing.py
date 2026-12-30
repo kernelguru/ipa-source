@@ -261,7 +261,10 @@ def _update(pid, **fields):
 
 
 def public(r):
+    w = db.one("SELECT * FROM device_watches WHERE udid=?", r["udid"]) or {}
     return {
+        "watches": jloads(w.get("watches"), []), "watches_checked_at": w.get("checked_at"),
+        "watches_error": w.get("last_error") or "",
         "id": r["id"], "udid": r["udid"], "kind": r["kind"], "name": r["name"], "ios": r["ios"],
         "model": r["model"], "wifi_mac": r["wifi_mac"], "ip": r["ip"], "rp_port": r["rp_port"],
         "wifi_debugging": bool(r["wifi_debugging"]), "targets": jloads(r["targets"], []),
@@ -304,7 +307,9 @@ def _do_usb(jid, udid, kind, wifi):
             wd = res.get("wifi_debugging") is True
             if wifi and not wd and res.get("wifi_debugging"):
                 _jobs[jid]["log"].append(f"WLAN-Debugging nicht aktiviert: {res['wifi_debugging']}")
-            return _save(udid, "lockdown", out.read(), res.get("device"), wifi_debugging=int(wd))
+            pid = _save(udid, "lockdown", out.read(), res.get("device"), wifi_debugging=int(wd))
+            read_watches(udid, (res.get("device") or {}).get("ProductType", ""), ["--udid", udid])
+            return pid
         res = run(["rppair", "--udid", udid, "--host", config.PAIRING_HOST_NAME, "--out", out.path],
                   timeout=120, on_event=ev)
         dev = {}
@@ -503,6 +508,33 @@ def verify_wifi(pid, ip: str = ""):
                                 "network_mode: host betreiben (mDNS)")
     _update(pid, last_error=msg[:500])
     raise RuntimeError(msg)
+
+
+def read_watches(udid, model, conn):
+    """Ask an iPhone for its paired Apple Watches. Never fails the caller; on an error the last known list stays."""
+    if not (model or "iPhone").startswith("iPhone") or _is_tmp_udid(udid):
+        return
+    try:
+        found = [{k: str(w.get(k) or "") for k in ("udid", "name", "model", "os")}
+                 for w in run(["watches", *conn], timeout=40).get("watches") or [] if w.get("udid")]
+        db.execute("INSERT INTO device_watches(udid, watches, checked_at, last_error) VALUES(?,?,?,'') ON CONFLICT(udid) DO UPDATE "
+                   "SET watches=excluded.watches, checked_at=excluded.checked_at, last_error=''", udid, json.dumps(found), db.now())
+    except Exception as e:
+        db.execute("INSERT INTO device_watches(udid, last_error) VALUES(?,?) ON CONFLICT(udid) DO UPDATE "
+                   "SET last_error=excluded.last_error", udid, str(e)[:300])
+
+
+def check(pid, ip: str = "") -> dict:
+    """„WLAN prüfen“: verify the pairing, then read the paired watches over the same connection."""
+    res = verify_wifi(pid, ip)
+    r = _row(pid)
+    lock = _lockdown_or_none(r["udid"])
+    with _TmpFile(_dec((lock or r)["data_enc"])) as f:
+        conn = (["--ip", res["ip"], "--pairing", f.path] if lock else
+                ["--ip", res["ip"], "--port", str(res["rp_port"]), "--rp", f.path,
+                 "--host", r["host_name"] or config.PAIRING_HOST_NAME])
+        read_watches(r["udid"], r["model"], conn)
+    return {**res, "watches": public(r)["watches"]}
 
 
 def _rp_check(r, ip, services=None):

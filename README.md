@@ -219,6 +219,8 @@ eingebunden sein), einmal koppeln, dann:
   Reynard, StosDebug …). Mit „alle Apps zeigen“ auch beliebige Ziele.
 - **WLAN prüfen / WLAN erneuern**: sucht das iPhone im WLAN, prüft, ob es die Kopplung noch akzeptiert, und
   schreibt die Datei erneut in alle Apps, in die sie schon einmal ging (z. B. nach einer Neuinstallation von StikDebug).
+- **Apple Watch:** *WLAN prüfen* (und das Koppeln per USB) liest auch die mit dem iPhone gekoppelten Uhren und zeigt
+  deren UDID. Name, Modell und watchOS-Version erscheinen nur, wenn das iPhone sie herausgibt.
 - **Nur RPPairing reicht:** Prüfen, „In App schreiben“ und die Apple-ID-Installation funktionieren per WLAN
   auch nur mit einer RPPairing-Datei – der Server baut dann wie Xcode einen verschlüsselten Tunnel zum iPhone
   auf (iOS 17.4+). Ist zusätzlich eine klassische Pairing-Datei vorhanden, nimmt er diese.

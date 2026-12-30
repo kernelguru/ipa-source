@@ -56,6 +56,8 @@ for repo, err in (("kernelguru/netzvogel", ""), ("kernelguru/pangolin-admin-", "
 udid = "00008150-000A1B2C3D4E5F60"
 from app import pairing  # noqa: E402
 pairing.import_file("rp", plistlib.dumps({"identifier": "x"}), udid, name="Marcs iPhone", ios="27.0.1", model="iPhone18,3", ip="192.168.1.186", rp_port=49152)
+db.execute("INSERT INTO device_watches(udid, watches, checked_at) VALUES(?,?,?)", udid, json.dumps([
+    {"udid": "00008310-000A11B22C33D44E", "name": "Marcs Apple Watch", "model": "Watch7,5", "os": "26.2"}]), iso(minutes=-5))
 pid = pairing.import_file("rp", plistlib.dumps({"identifier": "x"}), "00008110-0011223344556677", name="Wohnzimmer", ios="26.2", model="AppleTV14,1", ip="192.168.1.60")
 aid = db.execute("INSERT INTO apple_accounts(email, password_enc, name, team_name, created_at) VALUES('zweit@example.de','','M K','M K (Personal Team)',?)", db.now())
 for name, bid, h in (("LiveContainer + SideStore", "com.kdt.livecontainer.AB12CD34EF", 62), ("StikDebug", "com.stik.sj.AB12CD34EF", 140)):

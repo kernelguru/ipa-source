@@ -28,6 +28,9 @@ struct DevicesView: View {
                                 Button { verify(p) } label: { Label("WLAN prüfen", systemImage: "wifi") }
                                 Button { share(p) } label: { Label("Pairing-Datei teilen", systemImage: "square.and.arrow.up") }
                                 Button { UIPasteboard.general.string = p.udid } label: { Label("UDID kopieren", systemImage: "doc.on.doc") }
+                                ForEach(p.watches ?? [], id: \.udid) { w in
+                                    Button { UIPasteboard.general.string = w.udid } label: { Label("UDID von \(w.title) kopieren", systemImage: "applewatch") }
+                                }
                                 Button(role: .destructive) { confirmDelete = p } label: { Label("Löschen", systemImage: "trash") }
                             } label: { Image(systemName: "ellipsis").frame(width: 30, height: 30).contentShape(.rect) }
                                 .accessibilityLabel("Aktionen für \(p.title)")
@@ -101,6 +104,17 @@ struct PairingRow: View {
                   APIDate.parse(pairing.verified_at).map { "geprüft \($0.shortText)" }]
                 .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
+            ForEach(pairing.watches ?? [], id: \.udid) { w in
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(w.title, systemImage: "applewatch").font(.subheadline.weight(.semibold))
+                    Text(w.udid).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    if !w.details.isEmpty { Text(w.details).font(.caption).foregroundStyle(.secondary) }
+                }
+                .padding(.top, 4)
+            }
+            if let e = pairing.watches_error, !e.isEmpty {
+                Text("Apple Watch nicht abrufbar: \(e)").font(.caption).foregroundStyle(.secondary).lineLimit(4)
+            }
             if pairing.udid.hasPrefix("appletv-") {
                 Label("Vorläufige Kennung – „WLAN prüfen“ holt die echte UDID.", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.orange)

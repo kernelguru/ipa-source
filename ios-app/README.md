@@ -7,7 +7,7 @@ Native SwiftUI-App im Liquid-Glass-Design (ab iOS 26) als Fernbedienung für den
 - **Installiert:** Apps auf diesem iPhone mit Version, verfügbare Updates einzeln oder alle auf einmal; ebenso die Apps auf dem Apple TV (über den Server), dort auch deinstallieren
 - **Optionen und Tweaks:** Signier-Schalter wie bei Feather, eigene .dylib/.deb, Name, Icon, Bundle-ID; pro App oder als Standard
 - **Apple-ID:** SideStore / LiveContainer installieren, erneuern, Automatik an/aus, 2FA in der App
-- **Geräte:** Pairing-Dateien mit UDID, „WLAN prüfen“, Datei teilen, Apple TV koppeln (PIN)
+- **Geräte:** Pairing-Dateien mit UDID (auch der gekoppelten Apple Watch), „WLAN prüfen“, Datei teilen, Apple TV koppeln (PIN)
 - **Mitteilungen:** lokale Erinnerung vor dem Ablauf (ohne Push-Server), Hintergrundabgleich, Meldung bei fehlgeschlagener Erneuerung
 - **Teilen-Erweiterung:** IPA aus Dateien hochladen oder Link aus Safari an den Server geben; „Öffnen in ipa-source“ für .ipa
 - **Kurzbefehle:** „Alle Apps erneuern“ (optional mit Warten), „Ablauf der Apps“, „IPA-Link senden“

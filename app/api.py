@@ -1092,7 +1092,7 @@ async def pairing_push(request):
 @endpoint("full")
 async def pairing_verify(request):
     b = await body(request)
-    return JSONResponse(await _pcall(pairing.verify_wifi, request.path_params["id"], str(b.get("ip") or "")))
+    return JSONResponse(await _pcall(pairing.check, request.path_params["id"], str(b.get("ip") or "")))
 
 
 @endpoint("full")

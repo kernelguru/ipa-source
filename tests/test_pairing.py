@@ -60,7 +60,7 @@ def main():
     log = tmp / "calls.jsonl"
     hang = tmp / "hang"
     env = {**os.environ, "DATA_DIR": str(tmp / "data"), "BASE_URL": "https://apps.example.test", "NO_PROXY": "127.0.0.1",
-           "IDEVICE_BIN_DIR": str(fake), "IPAS_PAIR_BIN": str(fake / "ipas-pair"), "FAKE_PAIR_LOG": str(log), "FAKE_PAIR_HANG": str(hang),
+           "IDEVICE_BIN_DIR": str(fake), "IPAS_PAIR_BIN": str(fake / "ipas-pair"), "FAKE_PAIR_LOG": str(log), "FAKE_PAIR_HANG": str(hang), "FAKE_WATCH": str(tmp / "watch"),
            "ADMIN_USER": "admin", "ADMIN_PASSWORD": "password123", "GITHUB_TOKEN": ""}
     srv = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)], cwd=ROOT, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
@@ -94,6 +94,9 @@ def main():
         leftovers = list((tmp / "data" / "tmp").glob("pair-*"))
         check(not leftovers, "keine Temp-Dateien übrig")
 
+        check([w["udid"][:8] for w in p["watches"]] == ["00008310", "00008301"] and p["watches"][0]["name"] == "Marcs Watch",
+              "Apple Watches beim Koppeln per USB gelesen")
+
         print("apps + push")
         s, d, _ = call("GET", f"/api/v1/pairing/{pid}/apps?via=usb")
         check(s == 200 and len(d["apps"]) == 1 and d["apps"][0]["known"] == "StikDebug" and d["apps"][0]["path"] == "pairingFile.plist", "StikDebug erkannt")
@@ -107,6 +110,16 @@ def main():
         print("WLAN prüfen/erneuern (IP per mDNS)")
         s, d, _ = call("POST", f"/api/v1/pairing/{pid}/verify", {})
         check(s == 200 and d["ip"] == "192.168.1.50", f"per mDNS gefunden ({d})")
+        check(len(d["watches"]) == 2, "Uhren über WLAN gelesen")
+        (tmp / "watch").write_text("err")
+        s, d, _ = call("POST", f"/api/v1/pairing/{pid}/verify", {})
+        _, p, _ = call("GET", f"/api/v1/pairing/{pid}")
+        check(s == 200 and len(p["watches"]) == 2 and "gesperrt" in p["watches_error"] and not p["last_error"], "Fehler bei der Uhr: Prüfung bleibt ok, Liste bleibt")
+        (tmp / "watch").write_text("none")
+        s, d, _ = call("POST", f"/api/v1/pairing/{pid}/verify", {})
+        _, p, _ = call("GET", f"/api/v1/pairing/{pid}")
+        check(p["watches"] == [] and p["watches_checked_at"] and not p["watches_error"], "keine Uhr gekoppelt")
+        (tmp / "watch").unlink()
         s, d, _ = call("POST", f"/api/v1/pairing/{pid}/renew", {})
         check(s == 200 and d["targets"] and all(t["ok"] for t in d["targets"]), "erneut in StikDebug geschrieben")
         calls = [json.loads(x) for x in log.read_text().splitlines()]
