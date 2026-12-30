@@ -72,12 +72,7 @@ jobs:
             xcrun simctl io $D screenshot shots/$n.png
           }
           WAIT=90 shot warmup
-          for t in overview library installed devices more; do shot tab-$t -demoTab $t; done
-          shot tv-apps -demoTab installed -demoPage tv
-          for s in app install options ondevice sources login; do shot $s -demoScreen $s; done
-          xcrun simctl ui $D appearance light
-          shot light-overview -demoTab overview
-          shot light-install -demoScreen install
+          for t in devices; do shot tab-$t -demoTab $t; done
           xcrun simctl spawn $D log show --last 10m --predicate 'process == "IPASource" AND messageType == fault' | tail -40 > shots/faults.txt || true
           cp server.log shots/
       - name: Kleine Bilder ins Log
