@@ -254,7 +254,13 @@ def _zsign_error(raw: str, rc: int, out) -> str:
         return f"zsign wurde vom System beendet ({name}){hint}"
     if red:
         uniq = list(dict.fromkeys(red))
-        detail = [x for x in uniq if x.lower().rstrip("!") not in ("failed", "signed failed")] or uniq
+        detail = [x for x in uniq if not re.match(r"(signed )?failed!", x, re.I)]
+        if not detail:
+            # zsign gives no reason: name the file it was working on and its last warning
+            lines = [ANSI.sub("", ln).strip().lstrip(">").strip() for ln in raw.splitlines()]
+            at = [x.split(":", 1)[1].strip() for x in lines if re.match(r"Sign(File|Folder):", x)][-1:]
+            warn = [x for x in lines if re.match(r"(Can't|No enough)", x)][-1:]
+            detail = [f"zsign ist an der Datei „{at[0]}“ gescheitert" if at else "zsign konnte nicht signieren", *warn]
         return f"{' · '.join(detail[:3])} (Exit-Code {rc})"
     if rc == 0:
         return "zsign meldet Erfolg, aber es entstand keine signierte Datei – Speicherplatz/Schreibrechte in /data prüfen"

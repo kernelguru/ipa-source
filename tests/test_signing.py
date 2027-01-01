@@ -4,10 +4,12 @@ Needs `zsign` (set ZSIGN_BIN) and the `openssl` CLI to create a throw-away test 
 Run: ZSIGN_BIN=/path/to/zsign python tests/test_signing.py
 """
 import datetime
+import hashlib
 import json
 import os
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -105,6 +107,10 @@ def main():
     make_cert(tmp, udid)
     make(tmp / "base.ipa", "de.test.signing", "2.1", "21", "SignTest")
     with zipfile.ZipFile(tmp / "base.ipa") as z, zipfile.ZipFile(tmp / "app.ipa", "w", zipfile.ZIP_DEFLATED) as o:
+        # a Metal pipeline archive: Mach-O for the GPU, without __LINKEDIT and code signature
+        seg = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__AIR_DATA", 0, 4096, 0, 4096, 7, 7, 0, 0)
+        gpu = (struct.pack("<IIIIIIII", 0xFEEDFACF, 0x01000013, 0, 0xD, 1, len(seg), 0, 0) + seg).ljust(8192, b"\0")
+        o.writestr("Payload/T.app/pso/gpu.metallib", gpu)
         for i in z.infolist():
             o.writestr(i, macho.read_bytes() if i.filename == "Payload/T.app/T" else z.read(i))
 
@@ -163,6 +169,9 @@ def main():
         with zipfile.ZipFile(tmp / "signed.ipa") as z:
             names = z.namelist()
             exe_mode = z.getinfo("Payload/T.app/T").external_attr >> 16
+            sealed = plistlib.loads(z.read("Payload/T.app/_CodeSignature/CodeResources"))["files2"]
+            check(z.read("Payload/T.app/pso/gpu.metallib") == gpu
+                  and sealed["pso/gpu.metallib"]["hash2"] == hashlib.sha256(gpu).digest(), "GPU archive unchanged and sealed")
         check(bool(exe_mode & 0o111), "app binary is executable in the signed IPA")
         check("Payload/T.app/_CodeSignature/CodeResources" in names and "Payload/T.app/embedded.mobileprovision" in names,
               "downloaded IPA is code-signed with embedded profile")

@@ -1,9 +1,12 @@
 # ---------------------------------------------------------------- zsign --
 FROM python:3.13-slim AS zsign
 ARG ZSIGN_VERSION=v1.1.3
+# GPU code (Metal pipeline archives) has the Mach-O format too; stock zsign tries to sign it and fails
+COPY patches/zsign-gpu-macho.patch /src/
 RUN apt-get update \
  && apt-get install -y --no-install-recommends g++ make pkg-config libssl-dev git ca-certificates \
  && git clone --depth 1 --branch "$ZSIGN_VERSION" https://github.com/zhlynn/zsign.git /src/zsign \
+ && git -C /src/zsign apply /src/zsign-gpu-macho.patch \
  && make -C /src/zsign/build/linux -j"$(nproc)" VERSION="${ZSIGN_VERSION#v}" \
  && /src/zsign/bin/zsign -v
 

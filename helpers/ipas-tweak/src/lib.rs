@@ -97,6 +97,8 @@ fn machos(app: &Path) -> Vec<PathBuf> {
     all.retain(|p| {
         let mut h = [0u8; 32];
         fs::File::open(p).and_then(|mut f| f.read_exact(&mut h)).is_ok() && macho::is_macho(&h)
+            // thin GPU files (Metal pipeline archives, gigabytes) are data
+            && (h[3] != 0xfe || matches!(h[4], 7 | 12))
     });
     all
 }

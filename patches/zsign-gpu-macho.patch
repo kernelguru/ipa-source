@@ -1,0 +1,22 @@
+diff --git a/src/bundle.cpp b/src/bundle.cpp
+index 0c679a2..a0b62cc 100644
+--- a/src/bundle.cpp
++++ b/src/bundle.cpp
+@@ -140,6 +140,17 @@ bool ZBundle::GetObjectsToSign(const string& strFolder, jvalue& jvInfo)
+ 							  magic == MH_MAGIC_64 || magic == MH_CIGAM_64 ||
+ 							  magic == FAT_MAGIC || magic == FAT_CIGAM);
+ 				}
++				// ipa-source: Metal pipeline archives are Mach-O files for the GPU.
++				// They are data: sealed in CodeResources, not signed themselves.
++				if (bMachO) {
++					bool bFat = (magic == FAT_MAGIC || magic == FAT_CIGAM);
++					bool bSwap = (magic == FAT_CIGAM || magic == MH_CIGAM || magic == MH_CIGAM_64);
++					uint32_t cpu = 0;
++					if (0 == fseek(fp, bFat ? 8 : 4, SEEK_SET) && 1 == fread(&cpu, sizeof(cpu), 1, fp)) {
++						cpu = (bSwap ? __builtin_bswap32(cpu) : cpu) & 0x00ffffff;
++						bMachO = (7 == cpu || 12 == cpu); // x86, ARM
++					}
++				}
+ 				fclose(fp);
+ 			}
+ 		}
