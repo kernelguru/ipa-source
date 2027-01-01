@@ -45,6 +45,15 @@ jobs:
           echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           xcodebuild -version
 
+      - name: Download in Stücken testen
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install "$(grep -i '^starlette' ../requirements.txt)" uvicorn
+          /tmp/v/bin/python Tests/stream/server.py 18777 & SRV=$!
+          swiftc -O -swift-version 5 IPASource/OnDevice/StreamDownload.swift Tests/stream/main.swift -o /tmp/stream-test
+          curl -s --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:18777/sha >/dev/null
+          /tmp/stream-test http://127.0.0.1:18777
+          kill $SRV
+
       - name: Rust für iOS
         uses: dtolnay/rust-toolchain@stable
         with:

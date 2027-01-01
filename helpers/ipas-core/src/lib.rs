@@ -427,9 +427,73 @@ async fn cmd_push(a: &Args, s: Sink) -> Res<Value> {
     Ok(json!({"path": target, "via": "container"}))
 }
 
+/// Where the IPA comes from: a file, or a pipe the app fills while it downloads.
+struct IpaSource {
+    file: tokio::fs::File,
+    total: u64,
+    done: u64,
+    live: bool,
+}
+
+impl IpaSource {
+    /// Takes ownership of `fd`, so it is closed on every way out.
+    async fn open(a: &Args) -> Res<Self> {
+        if let Some(fd) = a.get("fd") {
+            use std::os::fd::FromRawFd;
+            let fd: i32 = fd.parse().ok().filter(|f| *f > 2).ok_or("fd ungültig")?;
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let total = a.num("size", 0);
+            if total == 0 {
+                return Err("size fehlt".into());
+            }
+            return Ok(Self { file: tokio::fs::File::from_std(file), total, done: 0, live: true });
+        }
+        let file = tokio::fs::File::open(a.req("ipa")?).await.map_err(|e| format!("IPA: {e}"))?;
+        let total = file.metadata().await.map_err(|e| format!("IPA: {e}"))?.len();
+        Ok(Self { file, total, done: 0, live: false })
+    }
+
+    /// Next bytes, 0 at the end. An IPA that ends early is an error: it must never be installed.
+    async fn next(&mut self, buf: &mut [u8], job: &str) -> Res<usize> {
+        use tokio::io::AsyncReadExt;
+        let n = tokio::select! {
+            r = self.file.read(buf) => r.map_err(|e| format!("IPA lesen: {e}"))?,
+            _ = wait_cancel(job.to_string()) => return Err("abgebrochen".into()),
+        };
+        self.done += n as u64;
+        if (n == 0 && self.done < self.total) || self.done > self.total {
+            return Err(format!("Die IPA ist unvollständig angekommen ({} von {} Bytes)", self.done, self.total));
+        }
+        Ok(n)
+    }
+}
+
+async fn copy_ipa(src: &mut IpaSource, afc: &mut AfcClient, remote: &str, job: &str, s: Sink) -> Res<()> {
+    let mut f = afc.open(remote.to_string(), AfcFopenMode::WrOnly).await.map_err(|e| format!("AFC open: {e}"))?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut last = 101u64;
+    loop {
+        let n = match src.next(&mut buf, job).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                let _ = f.close().await;
+                return Err(e);
+            }
+        };
+        f.write_entire(&buf[..n]).await.map_err(|e| format!("Übertragen: {e}"))?;
+        let pct = src.done * 100 / src.total;
+        if pct != last {
+            last = pct;
+            let what = if src.live { "Lade direkt in den Installationsordner" } else { "Übertrage" };
+            s.emit(json!({"event": "progress", "phase": "upload", "progress": pct, "message": format!("{what} ({pct} %)")}));
+        }
+    }
+    f.close().await.map_err(|e| format!("AFC close: {e}"))
+}
+
 async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
-    use tokio::io::AsyncReadExt;
-    let ipa = a.req("ipa")?;
+    let mut src = IpaSource::open(a).await?;      // first: owns the pipe from here on
     let job = a.job();
     let mut t = tunnel(&conn(a)?, s).await?;
     let mut afc = AfcClient::connect_rsd(&mut t.handle, &mut t.handshake)
@@ -439,33 +503,13 @@ async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
         .await
         .map_err(|e| format!("installation_proxy (Tunnel): {e}"))?;
 
-    let total = tokio::fs::metadata(&ipa).await.map_err(|e| format!("IPA: {e}"))?.len().max(1);
     let _ = afc.mk_dir("/PublicStaging".to_string()).await;
     let remote = "/PublicStaging/ipa-source-app.ipa".to_string();
-    let mut f = afc.open(remote.clone(), AfcFopenMode::WrOnly).await.map_err(|e| format!("AFC open: {e}"))?;
-    let mut src = tokio::fs::File::open(&ipa).await.map_err(|e| format!("IPA: {e}"))?;
-    let mut buf = vec![0u8; 1 << 20];
-    let (mut done, mut last) = (0u64, 101u64);
-    loop {
-        if is_cancelled(&job) {
-            let _ = f.close().await;
-            let _ = afc.remove(remote).await;
-            return Err("abgebrochen".into());
-        }
-        let n = src.read(&mut buf).await.map_err(|e| format!("IPA lesen: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        f.write_entire(&buf[..n]).await.map_err(|e| format!("Übertragen: {e}"))?;
-        done += n as u64;
-        let pct = done * 100 / total;
-        if pct != last {
-            last = pct;
-            s.emit(json!({"event": "progress", "phase": "upload", "progress": pct,
-                          "message": format!("Übertrage ({pct} %)")}));
-        }
+    if let Err(e) = copy_ipa(&mut src, &mut afc, &remote, &job, s).await {
+        drop(src);
+        let _ = afc.remove(remote).await;
+        return Err(e);
     }
-    f.close().await.map_err(|e| format!("AFC close: {e}"))?;
     s.progress("Installiere");
     let res = ip
         .install_with_callback(
@@ -521,4 +565,52 @@ fn ipa_info(path: &str) -> Res<Value> {
     let g = |k: &str| d.get(k).and_then(|v| v.as_string()).unwrap_or("").to_string();
     Ok(json!({"bundle_id": g("CFBundleIdentifier"), "version": g("CFBundleShortVersionString"),
               "name": if g("CFBundleDisplayName").is_empty() { g("CFBundleName") } else { g("CFBundleDisplayName") }}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::IntoRawFd;
+
+    fn piped(size: usize, send: usize, job: &str) -> Res<Vec<u8>> {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let a = Args(json!({"fd": r.into_raw_fd(), "size": size}).as_object().unwrap().clone());
+        let t = std::thread::spawn(move || {
+            let data: Vec<u8> = (0..send).map(|i| (i * 7 % 251) as u8).collect();
+            let _ = w.write_all(&data);
+        });
+        let out = runtime().block_on(async {
+            let mut src = IpaSource::open(&a).await?;
+            let (mut buf, mut out) = (vec![0u8; 1 << 16], vec![]);
+            loop {
+                match src.next(&mut buf, job).await? {
+                    0 => return Ok(out),
+                    n => out.extend_from_slice(&buf[..n]),
+                }
+            }
+        });
+        t.join().unwrap();
+        out
+    }
+
+    #[test]
+    fn pipe_source() {
+        let want: Vec<u8> = (0..3_000_000).map(|i| (i * 7 % 251) as u8).collect();
+        assert!(piped(3_000_000, 3_000_000, "") == Ok(want));
+        assert!(piped(3_000_000, 2_999_999, "").unwrap_err().contains("unvollständig"));
+        assert!(piped(1000, 2000, "").unwrap_err().contains("unvollständig"));
+    }
+
+    #[test]
+    fn pipe_cancel_while_waiting() {
+        let (r, w) = std::io::pipe().unwrap();
+        let a = Args(json!({"fd": r.into_raw_fd(), "size": 10}).as_object().unwrap().clone());
+        cancelled().lock().unwrap().insert("stop".into());
+        let t = std::time::Instant::now();
+        let e = runtime().block_on(async { IpaSource::open(&a).await?.next(&mut [0u8; 8], "stop").await });
+        assert_eq!(e, Err("abgebrochen".into()));
+        assert!(t.elapsed().as_secs() < 3);
+        drop(w);
+    }
 }

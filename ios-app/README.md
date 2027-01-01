@@ -20,6 +20,7 @@ Unter „Geräte“ › „Dieses iPhone“:
 - **Pairing auf dem Gerät:** „Als Computer koppeln (iOS 27)“ – ipa-source erscheint am iPhone als Computer, PIN kommt in der App und als Mitteilung. Alternativ „Mit Code vom Gerät koppeln“.
 - Pairing-Datei **in StikDebug, SideStore, LiveContainer, Feather …** kopieren (house_arrest über das VPN), **auf den Server laden** oder teilen.
 - **Signieren** mit eigenem Zertifikat (.p12 + .mobileprovision) auf dem iPhone oder mit einem Zertifikat des Servers.
+- **Ohne Umweg:** Mit Server-Zertifikat (oder unverändert) schreibt die App die IPA schon beim Laden in den Installationsordner von iOS, in Stücken von 16 MB mit Wiederholung bei Aussetzern. Liefert ein Proxy keine Teilstücke (HTTP Range), lädt sie die IPA wie früher erst ganz. Mit Zertifikat auf dem iPhone bleibt es bei Laden, Signieren, Übertragen.
 - **Installieren** direkt über das VPN oder per Safari: lokaler Server auf 127.0.0.1 liefert die IPA, das Manifest kommt per HTTPS vom ipa-source-Server.
 
 Technik: Rust-Kern `helpers/ipas-core` (idevice, apple-codesign-quick) als statische Bibliothek, gebaut im iOS-Workflow.

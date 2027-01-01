@@ -48,10 +48,12 @@ final class OnDevice: ObservableObject {
         busy = nil
         progress = nil
         if let error { lastError = error.localizedDescription }
+        UIApplication.shared.isIdleTimerDisabled = false
         endBackground()
     }
 
     private func keepAlive() {
+        UIApplication.shared.isIdleTimerDisabled = true      // große Apps: nicht mittendrin sperren
         guard bgTask == .invalid else { return }
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "ipa-source") { [weak self] in self?.endBackground() }
     }
@@ -360,7 +362,7 @@ final class OnDevice: ObservableObject {
         do {
             let tmp = try workDir()
             defer { if r.delivery == .direct { try? FileManager.default.removeItem(at: tmp) } }
-            var ipa: URL
+            var ipa: URL?          // nil: schon beim Laden installiert
             var bundleID = app.bundle_id
             var version = r.options.text("app_version").isEmpty ? (build.version ?? "1.0") : r.options.text("app_version")
             switch r.signing {
@@ -385,7 +387,7 @@ final class OnDevice: ObservableObject {
                 guard let link = s.download_url, let url = URL(string: link) else {
                     throw Core.Failure(message: "Kein Download-Link für die signierte App.")
                 }
-                ipa = try await download(url, to: tmp.appendingPathComponent("signed.ipa"), auth: api)
+                ipa = try await stream(url, api: api) ? nil : download(url, to: tmp.appendingPathComponent("signed.ipa"), auth: api)
             case .local(let cert):
                 guard let src = resolveDownload(build, api: api) else { throw Core.Failure(message: "Kein Download-Link für den Build.") }
                 let raw = try await download(src, to: tmp.appendingPathComponent("unsigned.ipa"), auth: api)
@@ -397,10 +399,13 @@ final class OnDevice: ObservableObject {
                 try? await api.remember(r.options, app: app.id)
             case .unsigned:
                 guard let src = resolveDownload(build, api: api) else { throw Core.Failure(message: "Kein Download-Link für den Build.") }
-                ipa = try await download(src, to: tmp.appendingPathComponent("app.ipa"), auth: api)
+                if r.delivery == .direct, try await stream(src, api: api) { ipa = nil }
+                else { ipa = try await download(src, to: tmp.appendingPathComponent("app.ipa"), auth: api) }
             }
-            try await deliver(ipa: ipa, bundleID: bundleID, version: version, title: app.name,
-                              delivery: r.delivery, api: api, openURL: openURL)
+            if let ipa {
+                try await deliver(ipa: ipa, bundleID: bundleID, version: version, title: app.name,
+                                  delivery: r.delivery, api: api, openURL: openURL)
+            }
             if r.delivery == .direct {
                 InstalledStore.shared.record(bundleID, .init(buildID: build.id, version: version, signing: r.signing.key,
                                                              options: r.options, bundleID: r.bundleID))
@@ -475,18 +480,7 @@ final class OnDevice: ObservableObject {
         switch delivery {
         case .direct:
             busy = "Installiere …"
-            let p = try await port()
-            var args = conn(p)
-            args["ipa"] = ipa.path
-            let jid = UUID().uuidString
-            job = jid
-            args["job"] = jid
-            _ = try await Core.call("install", args) { [weak self] ev in
-                if let pr = ev["progress"] as? Double { self?.progress = pr / 100 }
-                else if let pr = ev["progress"] as? Int { self?.progress = Double(pr) / 100 }
-                if let m = ev["message"] as? String { self?.busy = m }
-            }
-            note("Installiert.")
+            try await coreInstall(port: try await port(), ["ipa": ipa.path])
         case .safari:
             guard let api else { throw Core.Failure(message: "Für die Installation per Safari braucht es den Server (Manifest per HTTPS).") }
             busy = "Starte lokalen Server …"
@@ -504,6 +498,46 @@ final class OnDevice: ObservableObject {
         }
     }
 
+    private func coreInstall(port: Int, _ extra: [String: Any]) async throws {
+        let jid = UUID().uuidString
+        job = jid
+        let args = conn(port).merging(extra) { $1 }.merging(["job": jid]) { $1 }
+        _ = try await Core.call("install", args) { [weak self] ev in
+            if let pr = ev["progress"] as? Double { self?.progress = pr / 100 }
+            else if let pr = ev["progress"] as? Int { self?.progress = Double(pr) / 100 }
+            if let m = ev["message"] as? String { self?.busy = m }
+        }
+        note("Installiert.")
+    }
+
+    /// Schreibt die IPA schon beim Laden in den Installationsordner von iOS und installiert sie,
+    /// ohne Kopie in der App. false, wenn der Server keine Teilstücke liefert.
+    private func stream(_ url: URL, api: APIClient) async throws -> Bool {
+        busy = "Verbinde …"
+        let p = try await port()                 // vor dem Laden merken, wenn das VPN nicht läuft
+        guard let dl = try await StreamDownload.open(authorized(url, api)) else { return false }
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return false }
+        let (readEnd, writeEnd) = (fds[0], fds[1])
+        busy = "Lade IPA …"
+        let feed = Task.detached { await dl.run(into: writeEnd) }
+        do {
+            try await coreInstall(port: p, ["fd": Int(readEnd), "size": dl.size])   // schließt readEnd
+        } catch {
+            let why = dl.failure
+            feed.cancel()
+            if let why, !(why is CancellationError) { throw why }
+            throw error
+        }
+        return true
+    }
+
+    private func authorized(_ url: URL, _ api: APIClient) -> URLRequest {
+        var req = URLRequest(url: url)
+        if url.host == api.server.host { req.setValue("Bearer \(api.token)", forHTTPHeaderField: "Authorization") }
+        return req
+    }
+
     private struct LocalInstallResponse: Decodable { let itms_url: String; let ota_ready: Bool? }
 
     private func resolveDownload(_ build: Build, api: APIClient) -> URL? {
@@ -514,8 +548,7 @@ final class OnDevice: ObservableObject {
 
     private func download(_ url: URL, to dest: URL, auth api: APIClient) async throws -> URL {
         busy = "Lade IPA …"
-        var req = URLRequest(url: url)
-        if url.host == api.server.host { req.setValue("Bearer \(api.token)", forHTTPHeaderField: "Authorization") }
+        let req = authorized(url, api)
         let delegate = DownloadProgress { [weak self] p in Task { @MainActor in self?.progress = p } }
         let (tmp, resp) = try await URLSession.shared.download(for: req, delegate: delegate)
         if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
