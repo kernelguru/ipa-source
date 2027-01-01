@@ -272,28 +272,35 @@ struct LocalCertsView: View {
 
 struct AddLocalCertSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var p12: URL?
-    @State private var profile: URL?
+    @State private var p12: Picked?
+    @State private var profile: Picked?
     @State private var password = ""
-    @State private var picking: Kind?
+    @State private var picking = false
+    @State private var target = Kind.p12
     @State private var error: String?
 
-    enum Kind: Identifiable { case p12, profile; var id: Int { self == .p12 ? 0 : 1 } }
+    enum Kind { case p12, profile }
+
+    /// Gleich beim Auswählen gelesen, der Zugriff auf die Datei gilt nur kurz.
+    struct Picked {
+        let name: String
+        let data: Data
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Group {
                     Section {
-                        Button { picking = .p12 } label: {
-                            LabeledContent("Zertifikat (.p12)", value: p12?.lastPathComponent ?? "auswählen")
+                        Button { target = .p12; picking = true } label: {
+                            LabeledContent("Zertifikat (.p12)", value: p12?.name ?? "auswählen")
                         }
                         SecureField("Passwort", text: $password)
-                        Button { picking = .profile } label: {
-                            LabeledContent("Profil (.mobileprovision)", value: profile?.lastPathComponent ?? "auswählen")
+                        Button { target = .profile; picking = true } label: {
+                            LabeledContent("Profil (.mobileprovision)", value: profile?.name ?? "auswählen")
                         }
                     } footer: {
-                        Text("Wie bei Feather. Das Passwort liegt im Schlüsselbund dieses iPhones.")
+                        Text("Du kannst beide Dateien auf einmal auswählen. Das Passwort liegt im Schlüsselbund dieses iPhones.")
                     }
                     if let error { Section { Text(error).foregroundStyle(.red) } }
                 }
@@ -308,12 +315,28 @@ struct AddLocalCertSheet: View {
                     Button("Sichern") { save() }.disabled(p12 == nil || profile == nil)
                 }
             }
-            .fileImporter(isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
-                          allowedContentTypes: [.data]) { r in
-                guard case .success(let url) = r else { return }
-                if picking == .p12 { p12 = url } else { profile = url }
-                picking = nil
+            // „picking“ ist hier schon wieder false: Das gemeinte Feld steht deshalb getrennt in „target“.
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { r in
+                error = nil
+                do {
+                    for url in try r.get() {
+                        let file = Picked(name: url.lastPathComponent, data: try read(url))
+                        switch kind(of: url) {
+                        case .p12: p12 = file
+                        case .profile: profile = file
+                        }
+                    }
+                } catch { self.error = error.localizedDescription }
             }
+        }
+    }
+
+    /// Die Endung entscheidet, sonst das angetippte Feld.
+    private func kind(of url: URL) -> Kind {
+        switch url.pathExtension.lowercased() {
+        case "p12", "pfx": .p12
+        case "mobileprovision", "provisionprofile": .profile
+        default: target
         }
     }
 
@@ -326,7 +349,7 @@ struct AddLocalCertSheet: View {
     private func save() {
         guard let p12, let profile else { return }
         do {
-            _ = try DeviceStore.shared.importCert(p12: try read(p12), password: password, profile: try read(profile))
+            _ = try DeviceStore.shared.importCert(p12: p12.data, password: password, profile: profile.data)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
