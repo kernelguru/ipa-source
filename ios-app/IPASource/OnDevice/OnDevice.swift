@@ -502,11 +502,12 @@ final class OnDevice: ObservableObject {
         let jid = UUID().uuidString
         job = jid
         let args = conn(port).merging(extra) { $1 }.merging(["job": jid]) { $1 }
-        _ = try await Core.call("install", args) { [weak self] ev in
+        let res = try await Core.call("install", args) { [weak self] ev in
             if let pr = ev["progress"] as? Double { self?.progress = pr / 100 }
             else if let pr = ev["progress"] as? Int { self?.progress = Double(pr) / 100 }
             if let m = ev["message"] as? String { self?.busy = m }
         }
+        if let t = res["stats"] as? String { note(t) }
         note("Installiert.")
     }
 

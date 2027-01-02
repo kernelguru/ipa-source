@@ -453,11 +453,23 @@ impl IpaSource {
         Ok(Self { file, total, done: 0, live: false })
     }
 
-    /// Next bytes, 0 at the end. An IPA that ends early is an error: it must never be installed.
+    /// Fills `buf` (a pipe only gives some KB at a time, and every AFC write waits for an answer).
+    /// Returns less only at the end, then 0. An IPA that ends early is an error: it must never be installed.
     async fn next(&mut self, buf: &mut [u8], job: &str) -> Res<usize> {
         use tokio::io::AsyncReadExt;
+        let file = &mut self.file;
+        let fill = async {
+            let mut n = 0;
+            while n < buf.len() {
+                match file.read(&mut buf[n..]).await.map_err(|e| format!("IPA lesen: {e}"))? {
+                    0 => break,
+                    k => n += k,
+                }
+            }
+            Ok::<usize, String>(n)
+        };
         let n = tokio::select! {
-            r = self.file.read(buf) => r.map_err(|e| format!("IPA lesen: {e}"))?,
+            r = fill => r?,
             _ = wait_cancel(job.to_string()) => return Err("abgebrochen".into()),
         };
         self.done += n as u64;
@@ -468,11 +480,15 @@ impl IpaSource {
     }
 }
 
-async fn copy_ipa(src: &mut IpaSource, afc: &mut AfcClient, remote: &str, job: &str, s: Sink) -> Res<()> {
+async fn copy_ipa(src: &mut IpaSource, afc: &mut AfcClient, remote: &str, job: &str, s: Sink) -> Res<String> {
     let mut f = afc.open(remote.to_string(), AfcFopenMode::WrOnly).await.map_err(|e| format!("AFC open: {e}"))?;
     let mut buf = vec![0u8; 1 << 20];
     let mut last = 101u64;
+    let start = std::time::Instant::now();
+    let (mut reading, mut writing) = (Duration::ZERO, Duration::ZERO);
+    let rate = |t: Duration, n: u64| n as f64 / 1e6 / t.as_secs_f64().max(0.001);
     loop {
+        let t = std::time::Instant::now();
         let n = match src.next(&mut buf, job).await {
             Ok(0) => break,
             Ok(n) => n,
@@ -481,15 +497,22 @@ async fn copy_ipa(src: &mut IpaSource, afc: &mut AfcClient, remote: &str, job: &
                 return Err(e);
             }
         };
+        reading += t.elapsed();
+        let t = std::time::Instant::now();
         f.write_entire(&buf[..n]).await.map_err(|e| format!("Übertragen: {e}"))?;
+        writing += t.elapsed();
         let pct = src.done * 100 / src.total;
         if pct != last {
             last = pct;
             let what = if src.live { "Lade direkt in den Installationsordner" } else { "Übertrage" };
-            s.emit(json!({"event": "progress", "phase": "upload", "progress": pct, "message": format!("{what} ({pct} %)")}));
+            s.emit(json!({"event": "progress", "phase": "upload", "progress": pct, "message": format!("{what} ({pct} %, {:.0} MB/s)", rate(start.elapsed(), src.done))}));
         }
     }
-    f.close().await.map_err(|e| format!("AFC close: {e}"))
+    f.close().await.map_err(|e| format!("AFC close: {e}"))?;
+    // which side was slow: waiting for the download, or writing through the tunnel?
+    Ok(format!("{:.0} MB mit {:.0} MB/s übertragen ({} {:.0} s, Schreiben {:.0} s)", src.done as f64 / 1e6,
+               rate(start.elapsed(), src.done), if src.live { "Warten auf Download" } else { "Lesen" },
+               reading.as_secs_f64(), writing.as_secs_f64()))
 }
 
 async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
@@ -505,11 +528,14 @@ async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
 
     let _ = afc.mk_dir("/PublicStaging".to_string()).await;
     let remote = "/PublicStaging/ipa-source-app.ipa".to_string();
-    if let Err(e) = copy_ipa(&mut src, &mut afc, &remote, &job, s).await {
-        drop(src);
-        let _ = afc.remove(remote).await;
-        return Err(e);
-    }
+    let stats = match copy_ipa(&mut src, &mut afc, &remote, &job, s).await {
+        Ok(t) => t,
+        Err(e) => {
+            drop(src);
+            let _ = afc.remove(remote).await;
+            return Err(e);
+        }
+    };
     s.progress("Installiere");
     let res = ip
         .install_with_callback(
@@ -524,7 +550,7 @@ async fn cmd_install(a: &Args, s: Sink) -> Res<Value> {
         .await
         .map_err(|e| format!("Installation: {e}"));
     let _ = afc.remove(remote).await;
-    res.map(|_| json!({"installed": true}))
+    res.map(|_| json!({"installed": true, "stats": stats}))
 }
 
 // helpers for signing.rs
@@ -598,6 +624,17 @@ mod tests {
     fn pipe_source() {
         let want: Vec<u8> = (0..3_000_000).map(|i| (i * 7 % 251) as u8).collect();
         assert!(piped(3_000_000, 3_000_000, "") == Ok(want));
+        // full buffers, however small the pieces in the pipe are
+        let (r, w) = std::io::pipe().unwrap();
+        let a = Args(json!({"fd": r.into_raw_fd(), "size": 1_500_000}).as_object().unwrap().clone());
+        let t = std::thread::spawn(move || (0..1500).for_each(|_| { let _ = (&w).write_all(&[1; 1000]); }));
+        runtime().block_on(async {
+            let (mut src, mut buf) = (IpaSource::open(&a).await.unwrap(), vec![0u8; 1 << 20]);
+            assert_eq!(src.next(&mut buf, "").await, Ok(1 << 20));
+            assert_eq!(src.next(&mut buf, "").await, Ok(1_500_000 - (1 << 20)));
+            assert_eq!(src.next(&mut buf, "").await, Ok(0));
+        });
+        t.join().unwrap();
         assert!(piped(3_000_000, 2_999_999, "").unwrap_err().contains("unvollständig"));
         assert!(piped(1000, 2000, "").unwrap_err().contains("unvollständig"));
     }

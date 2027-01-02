@@ -51,6 +51,7 @@ pub async fn open(addr: SocketAddr, rp_file: &str, host: &str) -> Result<RpTunne
     let mut taddr = addr;
     taddr.set_port(port);
     let tstream = tcp(taddr, "Tunnel").await?;
+    let _ = tstream.set_nodelay(true);
     let tunnel = connect_tls_psk_tunnel_native(tstream, control.encryption_key())
         .await
         .map_err(|e| format!("Tunnel (TLS-PSK): {e}"))?;
@@ -58,7 +59,12 @@ pub async fn open(addr: SocketAddr, rp_file: &str, host: &str) -> Result<RpTunne
     let server_ip = tunnel.info.server_address.parse().map_err(|e| format!("Tunnel-Adresse: {e}"))?;
     let rsd_port = tunnel.info.server_rsd_port;
 
-    let mut handle = Adapter::new(Box::new(tunnel.into_inner()), client_ip, server_ip).to_async_handle();
+    // Without this the stack sends 1220-byte segments although the tunnel carries 16000. The cap leaves
+    // room for the TLS record, so that one packet also fits one segment of the connection below.
+    let mss = (tunnel.info.mtu as usize).clamp(1280, 15900) - 60;
+    let mut adapter = Adapter::new(Box::new(tunnel.into_inner()), client_ip, server_ip);
+    adapter.set_mss(mss);
+    let mut handle = adapter.to_async_handle();
     let rsd = handle.connect(rsd_port).await.map_err(|e| format!("RSD verbinden: {e}"))?;
     let handshake = RsdHandshake::new(rsd).await.map_err(|e| format!("RSD-Handshake: {e}"))?;
     Ok(RpTunnel { handle, handshake, _control: control })
