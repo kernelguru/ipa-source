@@ -19,13 +19,13 @@ serde_json = "1"
 
 [profile.release]
 opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
 
 # the userspace TCP stack is the hot path of every upload
 [profile.release.package.jktcp]
 opt-level = 3
-lto = true
-strip = true
-codegen-units = 1
 
 # isideload 0.6.0 with a small patch for tvOS provisioning (see ../vendor/README.ipa-source.md)
 [patch.crates-io]
